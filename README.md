@@ -41,14 +41,13 @@ The **AI Video Generator Platform** enables creators, marketers, filmmakers, and
 * **Text-to-Video (T2V)**: Generate 5s–60s videos from descriptive prompts with customizable cinematic styles, lighting, and camera motions.
 * **Image-to-Video (I2V)**: Animate still images with multi-frame interpolation and camera controls ("dolly in", "pan left").
 * **Video-to-Video (V2V)**: Transform source video footage into new artistic styles, perform background swaps, or upscale resolutions.
-* **Element Locking**: Maintain character and product visual consistency across multiple multi-shot generations.
+
 
 ### 📱 Multi-Client Ecosystem
 * **Web Studio (Next.js 14)**: High-performance creation studio featuring prompt enhancement, style cards, timeline preview, and billing management.
 * **Native Android App (Kotlin + Compose)**: 60fps native mobile app with MVVM clean architecture, Media3 (ExoPlayer) video streaming, and direct device downloads.
 
-### ⚡ Async Job Queue & Real-Time Progress
-* **Redis Task Queue (`asynq`)**: Isolates long-running GPU/API rendering tasks (20s–90s) from frontend HTTP requests.
+### ⚡ Real-Time Progress
 * **Real-Time Polling & WebSockets**: Instant UI progress updates (`QUEUED` ➔ `PROCESSING` ➔ `COMPLETED`).
 
 ### ✂️ Programmatic Video Editing Suite
