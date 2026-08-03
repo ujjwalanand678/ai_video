@@ -17,6 +17,7 @@
 - [9. Quickstart & Local Installation](#9-quickstart--local-installation)
 - [10. Environment Variables Guide](#10-environment-variables-guide)
 - [11. API Specification](#11-api-specification)
+- [Documentation Index](docs/INDEX.md)
 - [12. Video Processing Module (FFmpeg Commands)](#12-video-processing-module-ffmpeg-commands)
 - [13. Database Schema & Credit Ledger](#13-database-schema--credit-ledger)
 - [14. Production Deployment Guide](#14-production-deployment-guide)
@@ -441,3 +442,17 @@ CREATE INDEX idx_credit_ledger_user_id ON credit_ledger(user_id);
 
 * **License**: Open-Source under the [MIT License](LICENSE).
 * **Credits**: Built using PyTorch, HuggingFace Diffusers, Kling AI, ByteDance Seedance, Google Veo, Wan-AI, Meituan LongCat, Skywork AI, Gin Framework, Next.js, and Jetpack Compose.
+
+## Production & DevOps Checklist
+
+- **Testing + CI/CD** (Critical path item)
+- **Monitoring + Logging** (Visibility into production)
+- **Security Hardening** (Token refresh, input validation, rate limiting)
+- **Backup/DR Strategy** (Business continuity)
+
+## 🟢 Additions & Enhancements Needed
+
+- **Queue Heartbeat Watchdog**: Add an explicit job timeout monitor in Go to detect hung or dropped video generations and auto‑refund credits after a 5‑minute timeout.
+- **WebSocket Scaling Engine**: Integrate Redis Pub/Sub so status events reach clients regardless of which API container holds the WebSocket connection.
+- **Decoupled Processing Service**: Move FFmpeg video compositing, cropping, and watermarking out of core workers into an isolated, auto‑scaling media processing queue.
+
