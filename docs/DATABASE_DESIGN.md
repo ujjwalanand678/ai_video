@@ -94,6 +94,36 @@ CREATE TABLE credit_ledger (
 
 CREATE INDEX idx_credit_ledger_user_id ON credit_ledger(user_id);
 
+### Phase 2 Extensions (additive, over `implementation_plan.md` §2 baseline)
+
+Migration `0005_add_webhook_dedup.up.sql` adds `credit_ledger.provider_ref_id`:
+
+* `credit_ledger.provider_ref_id VARCHAR(255)` — provider-scoped transaction
+  reference (e.g. `stripe:cs_test_123`, `razorpay:pay_123`). Used for payment
+  webhook **idempotency** and provider transaction tracking. A retried webhook
+  hits the unique partial index below and is treated as a duplicate.
+* Partial unique index:
+  ```sql
+  CREATE UNIQUE INDEX idx_credit_ledger_provider_ref
+      ON credit_ledger (provider_ref_id)
+      WHERE provider_ref_id IS NOT NULL;
+  ```
+
+Migration `0006_subscription_active_unique.up.sql` guarantees one active
+subscription per user (prevents duplicates from concurrently processed
+webhooks):
+
+```sql
+CREATE UNIQUE INDEX idx_subscriptions_active_user
+    ON subscriptions(user_id)
+    WHERE status = 'active';
+```
+
+`PaymentService.ApplyTopUp` combines this index with a single
+`INSERT ... ON CONFLICT (user_id) WHERE status = 'active' DO UPDATE ...`
+upsert so the balance top-up, ledger audit row, and subscription upgrade
+commit atomically.
+
 -- 5. Jobs Table (Async Processing Lifecycle Tracker)
 CREATE TYPE job_type_enum AS ENUM ('text_to_video', 'image_to_video', 'video_to_video', 'video_edit');
 CREATE TYPE job_status_enum AS ENUM ('QUEUED', 'PROCESSING', 'COMPLETED', 'FAILED');

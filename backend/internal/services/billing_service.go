@@ -61,6 +61,9 @@ type CheckoutSession struct {
 	Credits     int    `json:"credits"`
 	PriceCents  int    `json:"price_cents"`
 	Currency    string `json:"currency"`
+	// KeyID is the Razorpay key id needed by the frontend to launch the
+	// Razorpay Checkout SDK with the returned order id.
+	KeyID string `json:"key_id,omitempty"`
 }
 
 // CreateCheckoutSession creates a Stripe session, then Razorpay, and falls
@@ -142,49 +145,53 @@ func (s *BillingService) createStripeSession(ctx context.Context, userID string,
 	}, nil
 }
 
+// createRazorpaySession creates a Razorpay Order (POST /v1/orders) and returns
+// the checkout details. The frontend launches Razorpay Checkout with the
+// returned order_id + key_id. Order notes carry user_id/package_id/credits so
+// the payment.captured webhook can resolve them.
 func (s *BillingService) createRazorpaySession(ctx context.Context, userID string, pkg CreditPackage) (*CheckoutSession, error) {
 	payload := map[string]any{
-		"amount":         pkg.PriceCents,
-		"currency":       strings.ToUpper(pkg.Currency),
-		"customer":       map[string]any{"contact": "", "email": ""},
-		"description":    "AI Video Credit Pack " + pkg.ID,
-		"callback_url":   "https://app.example.com/billing/razorpay-callback",
-		"cancel_url":     "https://app.example.com/billing",
-		"metadata":       map[string]string{"user_id": userID, "package_id": pkg.ID, "credits": strconv.Itoa(pkg.Credits)},
+		// amount is in the smallest currency unit (paise for INR, cents for USD).
+		"amount":   pkg.PriceCents,
+		"currency": strings.ToUpper(pkg.Currency),
+		"notes": map[string]string{
+			"user_id":    userID,
+			"package_id": pkg.ID,
+			"credits":    strconv.Itoa(pkg.Credits),
+		},
 	}
 	raw, _ := json.Marshal(payload)
 
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.razorpay.com/v1/checkout/sessions",
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.razorpay.com/v1/orders",
 		bytes.NewReader(raw))
 	req.SetBasicAuth(s.cfg.RazorpayKeyID, s.cfg.RazorpaySecret)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("razorpay session: %w", err)
+		return nil, fmt.Errorf("razorpay order: %w", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("razorpay session status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("razorpay order status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var out struct {
-		ID  string `json:"id"`
-		URL string `json:"short_url"`
+		ID       string `json:"id"`
+		Amount   int    `json:"amount"`
+		Currency string `json:"currency"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("razorpay session decode: %w", err)
-	}
-	if out.URL == "" {
-		out.URL = "https://checkout.razorpay.com/v1/" + out.ID
+		return nil, fmt.Errorf("razorpay order decode: %w", err)
 	}
 	return &CheckoutSession{
-		CheckoutURL: out.URL,
+		CheckoutURL: "https://checkout.razorpay.com/v1/" + out.ID,
 		SessionID:   out.ID,
 		Provider:    "razorpay",
 		Credits:     pkg.Credits,
-		PriceCents:  pkg.PriceCents,
-		Currency:    pkg.Currency,
+		PriceCents:  out.Amount,
+		Currency:    out.Currency,
+		KeyID:       s.cfg.RazorpayKeyID,
 	}, nil
 }
 

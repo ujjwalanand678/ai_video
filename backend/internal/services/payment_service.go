@@ -67,30 +67,25 @@ func (s *PaymentService) ApplyTopUp(ctx context.Context, userID string, credits 
 		return fmt.Errorf("insert ledger: %w", err)
 	}
 
-	// 3. Subscription upsert: refresh the user's active subscription row, or
-	//    insert a fresh one when none exists yet.
+	// 3. Subscription upsert: a single INSERT ... ON CONFLICT against the
+	//    partial unique index (migration 0006) upgrades the user's active row
+	//    or inserts a fresh one, atomically. Concurrent webhooks for the same
+	//    user can no longer create duplicate active rows.
 	tier := planTier
 	if tier == "" {
 		tier = "free"
 	}
-	tag, err := tx.Exec(ctx,
-		`UPDATE subscriptions
-		 SET plan_tier = $1,
-		     stripe_customer_id = COALESCE(stripe_customer_id, $2),
+	_, err = tx.Exec(ctx,
+		`INSERT INTO subscriptions (user_id, plan_tier, stripe_customer_id, status)
+		 VALUES ($1, $2, $3, 'active')
+		 ON CONFLICT (user_id) WHERE status = 'active'
+		 DO UPDATE SET plan_tier = EXCLUDED.plan_tier,
+		     stripe_customer_id = COALESCE(subscriptions.stripe_customer_id, EXCLUDED.stripe_customer_id),
 		     status = 'active',
-		     updated_at = CURRENT_TIMESTAMP
-		 WHERE user_id = $3 AND status = 'active'`,
-		tier, customerID, userID)
+		     updated_at = CURRENT_TIMESTAMP`,
+		userID, tier, customerID)
 	if err != nil {
-		return fmt.Errorf("update subscription: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		_, err = tx.Exec(ctx,
-			`INSERT INTO subscriptions (user_id, plan_tier, stripe_customer_id, status)
-			 VALUES ($1, $2, $3, 'active')`, userID, tier, customerID)
-		if err != nil {
-			return fmt.Errorf("insert subscription: %w", err)
-		}
+		return fmt.Errorf("upsert subscription: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

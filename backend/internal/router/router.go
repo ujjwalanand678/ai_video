@@ -31,6 +31,7 @@ type Dependencies struct {
 	Redis          *queue.Redis
 	TokenManager   *auth.TokenManager
 	GoogleClientID string
+	WebhookSecret  string
 
 	StorageConfig services.StorageConfig
 	BillingConfig services.BillingConfig
@@ -139,8 +140,8 @@ func New(deps Dependencies) *gin.Engine {
 
 	// --- Video generation & jobs (JWT + per-user rate limit) ---
 	api.POST("/video/generate", authMiddleware, middleware.RateLimiter(deps.Redis, 10, time.Minute, middleware.KeyByUser), generateH)
-	// Worker → gateway callback (HMAC in real implementation; Part 6)
-	api.POST("/video/generate-webhook", handlers.GenerateWebhookHandler)
+	// Worker → gateway callback, HMAC-SHA256 signed (plan §3.1)
+	api.POST("/video/generate-webhook", middleware.VerifyWebhookHMAC(deps.WebhookSecret), handlers.GenerateWebhookHandler)
 
 	jobs := api.Group("/jobs", authMiddleware)
 	{

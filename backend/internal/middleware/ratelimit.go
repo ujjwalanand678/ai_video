@@ -3,7 +3,6 @@ package middleware
 
 import (
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,15 +14,31 @@ import (
 // keyFunc selects the rate-limit bucket for a request (per-IP or per-user).
 type keyFunc func(c *gin.Context) string
 
-// RateLimiter returns a Redis sliding-window limiter (INCR + EXPIRE). When
-// limit is exceeded the request is rejected with 429 and Retry-After.
+// tokenBucketScript atomically refills and consumes one token. ARGV[1] is the
+// refill rate in tokens/second, ARGV[2] the burst capacity, ARGV[3] now in ms.
+const tokenBucketScript = `
+local tokens = tonumber(redis.call('GET', KEYS[1] .. ':tokens') or ARGV[2])
+local last = tonumber(redis.call('GET', KEYS[1] .. ':ts') or ARGV[3])
+local rate = tonumber(ARGV[1]) / 1000
+tokens = math.min(tonumber(ARGV[2]), tokens + (tonumber(ARGV[3]) - last) * rate)
+if tokens < 1 then
+    return 0
+end
+redis.call('SET', KEYS[1] .. ':tokens', tokens - 1, 'PX', 60000)
+redis.call('SET', KEYS[1] .. ':ts', ARGV[3], 'PX', 60000)
+return 1
+`
+
+// RateLimiter returns a Redis token-bucket limiter: up to `limit` requests
+// are allowed per `window` with burst smoothing. Excess requests get 429.
+// The Lua script runs atomically so concurrent requests cannot overspend.
 func RateLimiter(rdb *queue.Redis, limit int, window time.Duration, key keyFunc) gin.HandlerFunc {
 	if rdb == nil || rdb.Client == nil {
 		// No Redis: let traffic through rather than blocking everything.
 		return func(c *gin.Context) { c.Next() }
 	}
 	prefix := "ratelimit:"
-	windowSec := int(window.Seconds())
+	ratePerSec := float64(limit) / window.Seconds()
 
 	return func(c *gin.Context) {
 		k := prefix + key(c)
@@ -33,20 +48,16 @@ func RateLimiter(rdb *queue.Redis, limit int, window time.Duration, key keyFunc)
 		}
 		ctx := c.Request.Context()
 
-		// INCR first, then set EXPIRE only on the first request so the window
-		// slides from the first hit.
-		n, err := rdb.Client.Incr(ctx, k).Result()
+		allowed, err := rdb.Client.Eval(ctx, tokenBucketScript,
+			[]string{k}, ratePerSec, limit, time.Now().UnixMilli()).Int()
 		if err != nil {
 			c.Next() // fail open on Redis errors
 			return
 		}
-		if n == 1 {
-			rdb.Client.Expire(ctx, k, window).Result()
-		}
-		if n > int64(limit) {
-			rdb.Client.Expire(ctx, k, window).Result()
-			c.Header("Retry-After", strconv.Itoa(windowSec))
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "too many requests"})
+		if allowed == 0 {
+			c.Header("Retry-After", "1")
+			c.AbortWithStatusJSON(http.StatusTooManyRequests,
+				gin.H{"error": "rate limit exceeded"})
 			return
 		}
 		c.Next()

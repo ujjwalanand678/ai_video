@@ -66,6 +66,7 @@ func main() {
 		Redis:          rdb,
 		TokenManager:   tm,
 		GoogleClientID: cfg.GoogleClientID,
+		WebhookSecret:  cfg.WebhookSecret,
 		StorageConfig: services.StorageConfig{
 			Driver:        cfg.StorageDriver,
 			LocalPath:     cfg.StorageLocalPath,

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -92,7 +93,8 @@ func (h *BillingWebhookHandler) StripeWebhookHandler(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("[billing webhook] stripe processing failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to process webhook"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "processed"})
@@ -150,7 +152,8 @@ func (h *BillingWebhookHandler) RazorpayWebhookHandler(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("[billing webhook] razorpay processing failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to process webhook"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "processed"})
