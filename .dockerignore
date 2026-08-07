@@ -1,0 +1,21 @@
+# .dockerignore — keep build context minimal for docker/backend.Dockerfile & docker/worker.Dockerfile
+# Build context is the repository root (compose `context: ..`); Dockerfiles only need backend/.
+
+.git
+.gitignore
+docs/
+android/
+frontend/
+inference-server/
+scripts/
+.github/
+sorafm-main/
+Hunyuan/
+Wan/
+LongCat/
+SkyReels/
+Stable-Video-Diffusion/
+
+# Never bake secrets into images
+backend/.env
+backend/storage/

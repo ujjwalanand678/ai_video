@@ -1,0 +1,57 @@
+# .gitignore
+
+# --- Go ---
+/bin/
+/vendor/
+*.exe
+*.test
+*.out
+
+# --- Node ---
+node_modules/
+dist/
+build/
+npm-debug.log
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.venv/
+venv/
+
+# --- Environment files (never commit real secrets) ---
+.env
+.env.*
+!.env.example
+
+# --- IDEs ---
+.vscode/
+.idea/
+*.swp
+
+# --- Docker ---
+*.log
+
+# --- OS files ---
+.DS_Store
+Thumbs.db
+
+# --- Local video storage (development) ---
+backend/storage/videos/
+backend/uploads/
+backend/storage/**/*.mp4
+backend/storage/**/*.mov
+backend/storage/**/*.avi
+backend/storage/**/*.webm
+backend/storage/**/*.png
+backend/storage/**/*.jpg
+
+# --- Vendored AI model repos (Phase 8.5 — self-hosted inference) ---
+# MVP developers: skip cloning these until Phase 8.5 (see PROJECT_PLAN.md §1.3).
+Hunyuan/
+Wan/
+LongCat/
+SkyReels/
+Stable-Video-Diffusion/

@@ -1,0 +1,73 @@
+# docker-compose.yml — Local Development Services (Phase 1)
+# Provision: PostgreSQL 16, Redis 7, Go API Gateway stub, Go Worker stub.
+# Usage: docker compose -f docker/docker-compose.yml up --build -d
+# Health checks are used to guarantee ordering (db/redis before services).
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: ai-video-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aivideo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aivideo_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-aivideo}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aivideo} -d ${POSTGRES_DB:-aivideo}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: ai-video-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/backend.Dockerfile
+    container_name: ai-video-api
+    env_file:
+      - ../backend/.env
+    environment:
+      DB_DSN: "postgres://${POSTGRES_USER:-aivideo}:${POSTGRES_PASSWORD:-aivideo_dev_password}@db:5432/${POSTGRES_DB:-aivideo}?sslmode=disable"
+      REDIS_URL: "redis://redis:6379/0"
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/worker.Dockerfile
+    container_name: ai-video-worker
+    env_file:
+      - ../backend/.env
+    environment:
+      DB_DSN: "postgres://${POSTGRES_USER:-aivideo}:${POSTGRES_PASSWORD:-aivideo_dev_password}@db:5432/${POSTGRES_DB:-aivideo}?sslmode=disable"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  db_data:
+  redis_data:
