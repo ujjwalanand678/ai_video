@@ -23,6 +23,7 @@ import (
 	"github.com/ujjwalanand678/ai_video/backend/internal/queue"
 	"github.com/ujjwalanand678/ai_video/backend/internal/router"
 	"github.com/ujjwalanand678/ai_video/backend/internal/services"
+	"github.com/ujjwalanand678/ai_video/backend/internal/websocket"
 )
 
 func main() {
@@ -48,6 +49,16 @@ func main() {
 		log.Println("[api] redis connected")
 	}
 
+	// --- Real-time job events (Phase 4) ------------------------------------
+	var wsHub *websocket.Hub
+	if rdb != nil {
+		wsCtx, wsCancel := context.WithCancel(context.Background())
+		defer wsCancel()
+		wsHub = websocket.NewHub()
+		go wsHub.Run(wsCtx, rdb.Client, queue.JobsEventsChannel)
+		log.Println("[api] websocket hub started")
+	}
+
 	// --- JWT manager (degraded mode if keys are missing) -------------------
 	var tm *auth.TokenManager
 	if cfg.IsJWTConfigured() {
@@ -66,8 +77,10 @@ func main() {
 		Redis:          rdb,
 		TokenManager:   tm,
 		GoogleClientID: cfg.GoogleClientID,
-		WebhookSecret:  cfg.WebhookSecret,
-		StorageConfig: services.StorageConfig{
+		WebhookSecret:    cfg.WebhookSecret,
+		WebSocketHub:     wsHub,
+		MediaStoragePath: cfg.MediaStoragePath,
+		StorageConfig:    services.StorageConfig{
 			Driver:        cfg.StorageDriver,
 			LocalPath:     cfg.StorageLocalPath,
 			AccountID:     cfg.R2AccountID,

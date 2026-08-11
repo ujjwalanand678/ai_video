@@ -55,3 +55,5 @@ Wan/
 LongCat/
 SkyReels/
 Stable-Video-Diffusion/
+# Local cryptographic secrets
+secrets/

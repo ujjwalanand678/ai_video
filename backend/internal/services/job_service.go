@@ -97,11 +97,22 @@ func (s *JobService) Enqueue(ctx context.Context, job *Job) error {
 	if s.rdb == nil {
 		return errors.New("redis queue not configured")
 	}
+	var mediaURL string
+	if len(job.Settings) > 0 {
+		var settingsMap map[string]any
+		if err := json.Unmarshal(job.Settings, &settingsMap); err == nil {
+			if v, ok := settingsMap["media_url"].(string); ok {
+				mediaURL = v
+			}
+		}
+	}
+
 	payload, err := json.Marshal(map[string]any{
 		"job_id":       job.ID,
 		"user_id":      job.UserID,
 		"type":         job.Type,
 		"prompt":       job.Prompt,
+		"media_url":    mediaURL,
 		"credits_cost": job.CreditsCost,
 		"settings":     job.Settings,
 		"status":       job.Status,
@@ -138,6 +149,51 @@ func (s *JobService) GetJob(ctx context.Context, userID, jobID string) (*Job, er
 		return nil, fmt.Errorf("get job: %w", err)
 	}
 	return j, nil
+}
+
+// MarkProcessing transitions a QUEUED job to PROCESSING and mirrors the state
+// into the job:<id> Redis HASH. Returns ErrJobNotFound if the job is missing
+// or was already cancelled (so the worker can abort gracefully).
+func (s *JobService) MarkProcessing(ctx context.Context, jobID string) error {
+	var updatedAt time.Time
+	err := s.pool.QueryRow(ctx,
+		`UPDATE jobs SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1 AND status = 'QUEUED'
+		 RETURNING updated_at`, jobID).Scan(&updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrJobNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("mark job processing: %w", err)
+	}
+	_ = s.rdb.SetJobHash(ctx, jobID, map[string]any{
+		"status":     "PROCESSING",
+		"started_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	return nil
+}
+
+// CompleteWithVideo marks a job COMPLETED, records progress 100, inserts the
+// videos row, and mirrors the state into the job:<id> Redis HASH.
+func (s *JobService) CompleteWithVideo(ctx context.Context, jobID, userID, videoURL, posterURL, provider string, durationMS int, aspectRatio string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE jobs SET status = 'COMPLETED', progress = 100, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1`, jobID)
+	if err != nil {
+		return fmt.Errorf("mark job completed: %w", err)
+	}
+	_, err = s.pool.Exec(ctx,
+		`INSERT INTO videos (user_id, job_id, video_url, poster_url, duration, aspect_ratio, provider_used)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		userID, jobID, videoURL, posterURL, durationMS, aspectRatio, provider)
+	if err != nil {
+		return fmt.Errorf("insert video row: %w", err)
+	}
+	_ = s.rdb.SetJobHash(ctx, jobID, map[string]any{
+		"status":   "COMPLETED",
+		"progress": 100,
+	})
+	return nil
 }
 
 // MarkFailed updates a job's status to FAILED with an error message.

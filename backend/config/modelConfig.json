@@ -1,0 +1,55 @@
+{
+  "routing_rules": {
+    "free_tier": {
+      "text_to_video": {
+        "provider": "self-hosted",
+        "model": "wan-2.2",
+        "quantization": "fp8",
+        "min_vram_gb": 24,
+        "endpoint": "http://inference:8000/v1/wan/generate"
+      },
+      "image_to_video": {
+        "provider": "self-hosted",
+        "model": "longcat",
+        "quantization": "int8",
+        "min_vram_gb": 8,
+        "endpoint": "http://inference:8000/v1/longcat/generate"
+      },
+      "video_to_video": {
+        "provider": "self-hosted",
+        "model": "skyreels-v3",
+        "quantization": "fp8",
+        "min_vram_gb": 16,
+        "endpoint": "http://inference:8000/v1/skyreels/generate"
+      }
+    },
+    "pro_tier": {
+      "text_to_video": {
+        "provider": "local-ffmpeg",
+        "model": "procedural-v1"
+      },
+      "image_to_video": {
+        "provider": "local-ffmpeg",
+        "model": "zoompan-v1"
+      },
+      "video_to_video": {
+        "provider": "local-ffmpeg",
+        "model": "transform-v1"
+      }
+    },
+    "premium_tier": {
+      "text_to_video": {
+        "provider": "local-ffmpeg",
+        "model": "procedural-v1"
+      },
+      "image_to_video": {
+        "provider": "local-ffmpeg",
+        "model": "zoompan-v1"
+      },
+      "video_to_video": {
+        "provider": "local-ffmpeg",
+        "model": "transform-v1"
+      }
+    }
+  }
+}

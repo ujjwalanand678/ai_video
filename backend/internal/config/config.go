@@ -35,6 +35,26 @@ type Config struct {
 	R2SecretKey      string
 	R2BucketName     string
 	R2PublicBaseURL  string
+
+	// MediaStoragePath is the root folder for local image/video storage
+	// (Phase 3). Cloud storage (R2) is deferred to a later demo phase.
+	MediaStoragePath string
+
+	// ModelConfigPath points to modelConfig.json used by the worker router.
+	ModelConfigPath string
+
+	// WorkerWebhookURL is the gateway endpoint media-worker posts webhooks to.
+	WorkerWebhookURL string
+
+	// WatchdogIntervalSeconds is how often the watchdog scans for stuck jobs.
+	WatchdogIntervalSeconds int
+
+	// WatchdogTimeoutSeconds is how long a PROCESSING job may run before the
+	// watchdog refunds credits and marks it FAILED.
+	WatchdogTimeoutSeconds int
+
+	// WatchdogLockTTLSeconds is the Redis HA lock TTL (watchdog replicas).
+	WatchdogLockTTLSeconds int
 }
 
 // Load reads configuration from environment variables, applying defaults
@@ -45,7 +65,7 @@ func Load() *Config {
 		DBDSN:            getEnv("DB_DSN", "postgres://aivideo:aivideo_dev_password@localhost:5432/aivideo?sslmode=disable"),
 		RedisURL:         getEnv("REDIS_URL", "redis://localhost:6379/0"),
 		StorageDriver:    getEnv("STORAGE_DRIVER", "local"),
-		StorageLocalPath: getEnv("STORAGE_LOCAL_PATH", "./storage"),
+		StorageLocalPath: getEnv("STORAGE_LOCAL_PATH", "./videos_image_storage"),
 		JWTPrivateKey:    getEnv("JWT_PRIVATE_KEY", ""),
 		JWTPublicKey:     getEnv("JWT_PUBLIC_KEY", ""),
 		JWTExpiresMin:    getEnvInt("JWT_EXPIRES_MINUTES", 60),
@@ -65,6 +85,14 @@ func Load() *Config {
 		R2SecretKey:     getEnv("R2_SECRET_KEY", ""),
 		R2BucketName:    getEnv("R2_BUCKET_NAME", "aivideo-media"),
 		R2PublicBaseURL: getEnv("R2_PUBLIC_BASE_URL", "https://cdn.example.com"),
+
+		MediaStoragePath: getEnv("MEDIA_STORAGE_PATH", "./videos_image_storage"),
+		ModelConfigPath:  getEnv("MODEL_CONFIG_PATH", "./config/modelConfig.json"),
+		WorkerWebhookURL: getEnv("WORKER_WEBHOOK_URL", "http://localhost:8080/api/v1/video/generate-webhook"),
+
+		WatchdogIntervalSeconds: getEnvInt("WATCHDOG_INTERVAL_SECONDS", 30),
+		WatchdogTimeoutSeconds:  getEnvInt("WATCHDOG_TIMEOUT_SECONDS", 300),
+		WatchdogLockTTLSeconds:  getEnvInt("WATCHDOG_LOCK_TTL_SECONDS", 60),
 	}
 
 	// Validate environment dependencies. Missing auth/billing keys do not

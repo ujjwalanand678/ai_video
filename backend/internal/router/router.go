@@ -20,6 +20,7 @@ import (
 	"github.com/ujjwalanand678/ai_video/backend/internal/middleware"
 	"github.com/ujjwalanand678/ai_video/backend/internal/queue"
 	"github.com/ujjwalanand678/ai_video/backend/internal/services"
+	"github.com/ujjwalanand678/ai_video/backend/internal/websocket"
 	"github.com/ujjwalanand678/ai_video/backend/internal/users"
 )
 
@@ -33,6 +34,14 @@ type Dependencies struct {
 	GoogleClientID string
 	WebhookSecret  string
 
+	// MediaStoragePath is the root folder for local image/video storage
+	// served at /media (Phase 3).
+	MediaStoragePath string
+
+	// WebSocketHub fans out jobs_events to connected clients (Phase 4).
+	// Nil disables the WS endpoint (503).
+	WebSocketHub *websocket.Hub
+
 	StorageConfig services.StorageConfig
 	BillingConfig services.BillingConfig
 }
@@ -40,6 +49,22 @@ type Dependencies struct {
 // New builds the Gin engine with all registered routes and middleware.
 func New(deps Dependencies) *gin.Engine {
 	r := gin.New()
+	
+	// CORS Middleware to allow Next.js (port 3000) to communicate with Go API Gateway (port 8080)
+	r.Use(func(c *gin.Context) {
+		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
+		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
+
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+
+		c.Next()
+	})
+
 	r.Use(gin.Logger(), gin.Recovery())
 
 	// Health check (infra)
@@ -71,6 +96,8 @@ func New(deps Dependencies) *gin.Engine {
 	)
 	var bwh *handlers.BillingWebhookHandler
 
+	var webhookH gin.HandlerFunc = handlers.GenerateWebhookHandler
+
 	if deps.DB != nil && deps.TokenManager != nil {
 		repo := users.New(deps.DB.Pool)
 		ah := handlers.NewAuthHandler(repo, deps.TokenManager, deps.GoogleClientID)
@@ -84,12 +111,17 @@ func New(deps Dependencies) *gin.Engine {
 		// Services + real handlers (Parts 4–5). Redis is required for job
 		// enqueueing; storage/billing degrade to their internal fallbacks.
 		credits := services.NewCreditService(deps.DB.Pool)
-		jobs := services.NewJobService(deps.DB.Pool, deps.Redis)
+		jobSvc := services.NewJobService(deps.DB.Pool, deps.Redis)
 		storage := services.NewStorageService(deps.StorageConfig).WithElementLocks(deps.DB.Pool)
 		billing := services.NewBillingService(deps.BillingConfig, deps.DB.Pool)
 		payments := services.NewPaymentService(deps.DB.Pool)
-		rh := handlers.NewRealHandler(repo, credits, jobs, storage, billing)
+		rh := handlers.NewRealHandler(repo, credits, jobSvc, storage, billing)
 		bwh = handlers.NewBillingWebhookHandler(payments, deps.BillingConfig.StripeWebhook, deps.BillingConfig.RazorpayWebhook)
+
+		if deps.Redis != nil {
+			rwh := handlers.NewRealWebhookHandler(jobSvc, deps.Redis)
+			webhookH = rwh.Handle
+		}
 
 		profileH = rh.Profile
 		creditsH = rh.Credits
@@ -131,6 +163,9 @@ func New(deps Dependencies) *gin.Engine {
 	// --- Credit packages (JWT) ---
 	api.POST("/credit-packages", authMiddleware, packageH)
 
+	// --- Direct upload file endpoint (JWT) ---
+	r.PUT("/uploads/*key", authMiddleware, handlers.UploadFileHandler(deps.MediaStoragePath))
+
 	// --- Media (JWT) ---
 	media := api.Group("/media", authMiddleware)
 	{
@@ -140,20 +175,28 @@ func New(deps Dependencies) *gin.Engine {
 
 	// --- Video generation & jobs (JWT + per-user rate limit) ---
 	api.POST("/video/generate", authMiddleware, middleware.RateLimiter(deps.Redis, 10, time.Minute, middleware.KeyByUser), generateH)
-	// Worker → gateway callback, HMAC-SHA256 signed (plan §3.1)
-	api.POST("/video/generate-webhook", middleware.VerifyWebhookHMAC(deps.WebhookSecret), handlers.GenerateWebhookHandler)
+	api.POST("/video/generate-webhook", middleware.VerifyWebhookHMAC(deps.WebhookSecret), webhookH)
 
 	jobs := api.Group("/jobs", authMiddleware)
 	{
 		jobs.GET("/:job_id", getJobH)
 		jobs.DELETE("/:job_id", cancelJobH)
-		// WebSocket upgrade — Phase 4 task, not part of the mock layer.
-		jobs.GET("/ws", func(c *gin.Context) {
-			c.JSON(http.StatusNotImplemented, gin.H{"error": "WebSocket endpoint not implemented in mock layer (Phase 4 task)"})
-		})
+		// Real-time job events — Phase 4 WebSocket (503 without Redis hub).
+		if deps.WebSocketHub != nil {
+			jobs.GET("/ws", deps.WebSocketHub.Handler)
+		} else {
+			jobs.GET("/ws", func(c *gin.Context) {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "WebSocket unavailable: Redis not configured"})
+			})
+		}
 	}
 
 	api.GET("/videos", authMiddleware, listVideosH)
+
+	// --- Static media (Phase 3): serve processed videos & posters ---
+	if deps.MediaStoragePath != "" {
+		r.Static("/media", deps.MediaStoragePath)
+	}
 
 	// --- Admin (JWT + admin role) ---
 	admin := api.Group("/admin", authMiddleware, middleware.MockAdminOnly())
