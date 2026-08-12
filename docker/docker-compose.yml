@@ -44,8 +44,11 @@ services:
     environment:
       DB_DSN: "postgres://${POSTGRES_USER:-aivideo}:${POSTGRES_PASSWORD:-aivideo_dev_password}@db:5432/${POSTGRES_DB:-aivideo}?sslmode=disable"
       REDIS_URL: "redis://redis:6379/0"
+      MEDIA_STORAGE_PATH: "/data"
     ports:
       - "${API_PORT:-8080}:8080"
+    volumes:
+      - ../videos_image_storage:/data
     depends_on:
       db:
         condition: service_healthy
@@ -62,11 +65,61 @@ services:
     environment:
       DB_DSN: "postgres://${POSTGRES_USER:-aivideo}:${POSTGRES_PASSWORD:-aivideo_dev_password}@db:5432/${POSTGRES_DB:-aivideo}?sslmode=disable"
       REDIS_URL: "redis://redis:6379/0"
+      MEDIA_STORAGE_PATH: "/data"
+      MODEL_CONFIG_PATH: "/app/config/modelConfig.json"
+      WORKER_WEBHOOK_URL: "http://api:8080/api/v1/video/generate-webhook"
+    volumes:
+      - ../videos_image_storage:/data
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  media-worker:
+    build:
+      context: ..
+      dockerfile: docker/media-worker.Dockerfile
+    container_name: ai-video-media-worker
+    env_file:
+      - ../backend/.env
+    environment:
+      REDIS_URL: "redis://redis:6379/0"
+      MEDIA_STORAGE_PATH: "/data"
+      WORKER_WEBHOOK_URL: "http://api:8080/api/v1/video/generate-webhook"
+    volumes:
+      - ../videos_image_storage:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  watchdog:
+    build:
+      context: ..
+      dockerfile: docker/watchdog.Dockerfile
+    container_name: ai-video-watchdog
+    env_file:
+      - ../backend/.env
+    environment:
+      DB_DSN: "postgres://${POSTGRES_USER:-aivideo}:${POSTGRES_PASSWORD:-aivideo_dev_password}@db:5432/${POSTGRES_DB:-aivideo}?sslmode=disable"
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  inference:
+    build:
+      context: ..
+      dockerfile: docker/inference.Dockerfile
+    container_name: ai-video-inference
+    environment:
+      MEDIA_STORAGE_PATH: "/data"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../videos_image_storage:/data
 
 volumes:
   db_data:

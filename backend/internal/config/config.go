@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 )
 
 // Config holds all runtime configuration for the API Gateway.
 type Config struct {
+	Environment      string
+	AllowedOrigins   []string
 	Port             string
 	DBDSN            string
 	RedisURL         string
@@ -24,17 +27,17 @@ type Config struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 
-	StripeSecret         string
-	StripeWebhookSecret  string
-	RazorpayKeyID        string
-	RazorpaySecret       string
-	RazorpayWebhookSec   string
+	StripeSecret        string
+	StripeWebhookSecret string
+	RazorpayKeyID       string
+	RazorpaySecret      string
+	RazorpayWebhookSec  string
 
-	R2AccountID      string
-	R2AccessKey      string
-	R2SecretKey      string
-	R2BucketName     string
-	R2PublicBaseURL  string
+	R2AccountID     string
+	R2AccessKey     string
+	R2SecretKey     string
+	R2BucketName    string
+	R2PublicBaseURL string
 
 	// MediaStoragePath is the root folder for local image/video storage
 	// (Phase 3). Cloud storage (R2) is deferred to a later demo phase.
@@ -61,6 +64,8 @@ type Config struct {
 // that match the local docker-compose development stack.
 func Load() *Config {
 	cfg := &Config{
+		Environment:      getEnv("APP_ENV", "development"),
+		AllowedOrigins:   splitCSV(getEnv("ALLOWED_ORIGINS", "http://localhost:3000")),
 		Port:             getEnv("PORT", "8080"),
 		DBDSN:            getEnv("DB_DSN", "postgres://aivideo:aivideo_dev_password@localhost:5432/aivideo?sslmode=disable"),
 		RedisURL:         getEnv("REDIS_URL", "redis://localhost:6379/0"),
@@ -152,4 +157,18 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+// IsProduction prevents insecure development fallbacks from being enabled in
+// a deployed service.
+func (c *Config) IsProduction() bool { return strings.EqualFold(c.Environment, "production") }
+
+func splitCSV(value string) []string {
+	var result []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			result = append(result, item)
+		}
+	}
+	return result
 }

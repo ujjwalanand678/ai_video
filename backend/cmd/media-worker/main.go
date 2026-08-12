@@ -84,6 +84,10 @@ func main() {
 				}
 				if err := worker.Process(ctx, &in); err != nil {
 					log.Printf("[media-worker] process %s: %v", in.JobID, err)
+					if notifyErr := webhook.Send(ctx, cfg.WorkerWebhookURL, webhook.Payload{JobID: in.JobID, UserID: in.UserID, Status: "FAILED", ErrorMessage: err.Error()}, 3); notifyErr != nil {
+						log.Printf("[media-worker] failure webhook %s: %v", in.JobID, notifyErr)
+						continue
+					}
 					publishJobEvent(ctx, rdb, "job.failed", in.JobID, 0, "", err.Error())
 					_ = rdb.AckMediaJob(ctx, msg.ID)
 					continue
@@ -100,6 +104,7 @@ func main() {
 				}, 3)
 				if err != nil {
 					log.Printf("[media-worker] webhook %s: %v", in.JobID, err)
+					continue
 				}
 				publishJobEvent(ctx, rdb, "job.completed", in.JobID, 100,
 					"/media/processed/"+in.JobID+".mp4", "")

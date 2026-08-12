@@ -20,8 +20,8 @@ import (
 	"github.com/ujjwalanand678/ai_video/backend/internal/middleware"
 	"github.com/ujjwalanand678/ai_video/backend/internal/queue"
 	"github.com/ujjwalanand678/ai_video/backend/internal/services"
-	"github.com/ujjwalanand678/ai_video/backend/internal/websocket"
 	"github.com/ujjwalanand678/ai_video/backend/internal/users"
+	"github.com/ujjwalanand678/ai_video/backend/internal/websocket"
 )
 
 // Dependencies carries the runtime services the router needs to assemble
@@ -33,6 +33,7 @@ type Dependencies struct {
 	TokenManager   *auth.TokenManager
 	GoogleClientID string
 	WebhookSecret  string
+	AllowedOrigins []string
 
 	// MediaStoragePath is the root folder for local image/video storage
 	// served at /media (Phase 3).
@@ -49,11 +50,23 @@ type Dependencies struct {
 // New builds the Gin engine with all registered routes and middleware.
 func New(deps Dependencies) *gin.Engine {
 	r := gin.New()
-	
+
 	// CORS Middleware to allow Next.js (port 3000) to communicate with Go API Gateway (port 8080)
+	allowedOrigins := make(map[string]struct{}, len(deps.AllowedOrigins))
+	for _, origin := range deps.AllowedOrigins {
+		allowedOrigins[origin] = struct{}{}
+	}
 	r.Use(func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			if _, ok := allowedOrigins[origin]; !ok {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "origin not allowed"})
+				return
+			}
+			c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
+			c.Writer.Header().Set("Vary", "Origin")
+			c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
+		}
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
 
@@ -118,7 +131,7 @@ func New(deps Dependencies) *gin.Engine {
 		rh := handlers.NewRealHandler(repo, credits, jobSvc, storage, billing)
 		bwh = handlers.NewBillingWebhookHandler(payments, deps.BillingConfig.StripeWebhook, deps.BillingConfig.RazorpayWebhook)
 
-		if deps.Redis != nil {
+		if deps.Redis != nil && deps.WebhookSecret != "" {
 			rwh := handlers.NewRealWebhookHandler(jobSvc, deps.Redis)
 			webhookH = rwh.Handle
 		}
@@ -175,7 +188,9 @@ func New(deps Dependencies) *gin.Engine {
 
 	// --- Video generation & jobs (JWT + per-user rate limit) ---
 	api.POST("/video/generate", authMiddleware, middleware.RateLimiter(deps.Redis, 10, time.Minute, middleware.KeyByUser), generateH)
-	api.POST("/video/generate-webhook", middleware.VerifyWebhookHMAC(deps.WebhookSecret), webhookH)
+	if deps.WebhookSecret != "" {
+		api.POST("/video/generate-webhook", middleware.VerifyWebhookHMAC(deps.WebhookSecret), webhookH)
+	}
 
 	jobs := api.Group("/jobs", authMiddleware)
 	{

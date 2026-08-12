@@ -28,6 +28,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if cfg.IsProduction() && (!cfg.IsJWTConfigured() || cfg.WebhookSecret == "") {
+		log.Fatal("[api] production requires JWT keys and WEBHOOK_SECRET")
+	}
 
 	// --- Infra connections -------------------------------------------------
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -73,14 +76,15 @@ func main() {
 	// --- Gin engine --------------------------------------------------------
 	gin.SetMode(gin.ReleaseMode)
 	handler := router.New(router.Dependencies{
-		DB:             db,
-		Redis:          rdb,
-		TokenManager:   tm,
-		GoogleClientID: cfg.GoogleClientID,
+		DB:               db,
+		Redis:            rdb,
+		TokenManager:     tm,
+		GoogleClientID:   cfg.GoogleClientID,
 		WebhookSecret:    cfg.WebhookSecret,
+		AllowedOrigins:   cfg.AllowedOrigins,
 		WebSocketHub:     wsHub,
 		MediaStoragePath: cfg.MediaStoragePath,
-		StorageConfig:    services.StorageConfig{
+		StorageConfig: services.StorageConfig{
 			Driver:        cfg.StorageDriver,
 			LocalPath:     cfg.StorageLocalPath,
 			AccountID:     cfg.R2AccountID,

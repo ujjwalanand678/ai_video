@@ -176,18 +176,38 @@ func (s *JobService) MarkProcessing(ctx context.Context, jobID string) error {
 // CompleteWithVideo marks a job COMPLETED, records progress 100, inserts the
 // videos row, and mirrors the state into the job:<id> Redis HASH.
 func (s *JobService) CompleteWithVideo(ctx context.Context, jobID, userID, videoURL, posterURL, provider string, durationMS int, aspectRatio string) error {
-	_, err := s.pool.Exec(ctx,
-		`UPDATE jobs SET status = 'COMPLETED', progress = 100, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1`, jobID)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return fmt.Errorf("begin completion: %w", err)
+	}
+	defer tx.Rollback(ctx) // no-op after commit
+	var status string
+	err = tx.QueryRow(ctx, `
+		UPDATE jobs SET status = 'COMPLETED', progress = 100, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND user_id = $2 AND status = 'PROCESSING'
+		RETURNING status`, jobID, userID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A retried completion is safe only when the same job already completed.
+		if checkErr := tx.QueryRow(ctx, `SELECT status FROM jobs WHERE id = $1 AND user_id = $2`, jobID, userID).Scan(&status); checkErr != nil {
+			return fmt.Errorf("find job completion: %w", checkErr)
+		}
+		if status != "COMPLETED" {
+			return fmt.Errorf("job is not processing")
+		}
+	} else if err != nil {
 		return fmt.Errorf("mark job completed: %w", err)
 	}
-	_, err = s.pool.Exec(ctx,
-		`INSERT INTO videos (user_id, job_id, video_url, poster_url, duration, aspect_ratio, provider_used)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+	_, err = tx.Exec(ctx, `
+		INSERT INTO videos (user_id, job_id, video_url, poster_url, duration, aspect_ratio, provider_used)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (job_id) DO UPDATE SET video_url = EXCLUDED.video_url, poster_url = EXCLUDED.poster_url,
+		 duration = EXCLUDED.duration, aspect_ratio = EXCLUDED.aspect_ratio, provider_used = EXCLUDED.provider_used`,
 		userID, jobID, videoURL, posterURL, durationMS, aspectRatio, provider)
 	if err != nil {
-		return fmt.Errorf("insert video row: %w", err)
+		return fmt.Errorf("upsert video row: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit completion: %w", err)
 	}
 	_ = s.rdb.SetJobHash(ctx, jobID, map[string]any{
 		"status":   "COMPLETED",
@@ -200,7 +220,7 @@ func (s *JobService) CompleteWithVideo(ctx context.Context, jobID, userID, video
 func (s *JobService) MarkFailed(ctx context.Context, jobID, message string) error {
 	_, err := s.pool.Exec(ctx,
 		`UPDATE jobs SET status = 'FAILED', error_message = $2, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1`, jobID, message)
+		 WHERE id = $1 AND status <> 'COMPLETED'`, jobID, message)
 	if err != nil {
 		return fmt.Errorf("mark job failed: %w", err)
 	}

@@ -244,6 +244,13 @@ func (h *RealHandler) Generate(c *gin.Context) {
 	}
 
 	// Image-to-video requires a source image.
+	// Build settings before using it.
+	settings := map[string]any{
+		"duration_sec": body.DurationSec,
+		"aspect_ratio": body.AspectRatio,
+	}
+
+	// Image-to-video requires a source image.
 	if jobType == "image_to_video" {
 		if body.MediaURL == "" {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -251,19 +258,6 @@ func (h *RealHandler) Generate(c *gin.Context) {
 			})
 			return
 		}
-
-		if !strings.HasPrefix(body.MediaURL, "/uploads/") {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "media_url must reference an uploaded file",
-			})
-			return
-		}
-	}
-
-	// Build settings before using it.
-	settings := map[string]any{
-		"duration_sec": body.DurationSec,
-		"aspect_ratio": body.AspectRatio,
 	}
 
 	if body.Model != "" {

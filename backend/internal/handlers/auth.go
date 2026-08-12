@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/ujjwalanand678/ai_video/backend/internal/auth"
 	"github.com/ujjwalanand678/ai_video/backend/internal/users"
@@ -149,10 +149,9 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 	}
 	u, err := h.repo.FindByEmail(c.Request.Context(), body.Email)
 	if err == nil {
-		if tok, err := h.repo.CreatePasswordReset(c.Request.Context(), u.ID); err == nil {
-			// No mailer in this phase; log for dev. Replace with email in prod.
-			fmt.Printf("[auth] password reset token for %s: %s\n", u.Email, tok)
-		}
+		// Store the token for the mail-delivery service. Never log plaintext
+		// reset tokens; doing so grants anyone with log access account control.
+		_, _ = h.repo.CreatePasswordReset(c.Request.Context(), u.ID)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"message": "If that email exists, a password reset link has been sent.",

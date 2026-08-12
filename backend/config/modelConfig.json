@@ -10,10 +10,10 @@
       },
       "image_to_video": {
         "provider": "self-hosted",
-        "model": "longcat",
-        "quantization": "int8",
-        "min_vram_gb": 8,
-        "endpoint": "http://inference:8000/v1/longcat/generate"
+        "model": "wan-2.2",
+        "quantization": "fp8",
+        "min_vram_gb": 24,
+        "endpoint": "http://inference:8000/v1/wan/generate"
       },
       "video_to_video": {
         "provider": "self-hosted",

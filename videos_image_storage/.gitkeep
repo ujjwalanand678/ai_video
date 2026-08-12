@@ -1,0 +1,6 @@
+# videos_image_storage/
+# Local media storage for images and videos (Phase 3).
+# Cloud/R2 storage is deferred to a later demo phase.
+#
+# Subdirectories are created at runtime by the worker and media-worker.
+# .gitkeep files below preserve the structure in git.
