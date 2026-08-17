@@ -23,6 +23,9 @@ type PostProcessInput struct {
 	MixAudio      bool   `json:"mix_audio"`
 	OutputPath    string `json:"output_path"`
 	PosterPath    string `json:"poster_path"`
+	// ProviderUsed is the AI provider/model that produced the source video.
+	// Passed through to the completion webhook and stored in the videos table.
+	ProviderUsed string `json:"provider_used,omitempty"`
 }
 
 // ApplyFilter builds the video filter chain for a post-processing task.

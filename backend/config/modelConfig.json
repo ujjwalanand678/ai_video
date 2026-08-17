@@ -2,18 +2,14 @@
   "routing_rules": {
     "free_tier": {
       "text_to_video": {
-        "provider": "self-hosted",
-        "model": "wan-2.2",
-        "quantization": "fp8",
-        "min_vram_gb": 24,
-        "endpoint": "http://inference:8000/v1/wan/generate"
+        "provider": "pollinations",
+        "model": "wan",
+        "endpoint": "https://gen.pollinations.ai/v1/images/generations"
       },
       "image_to_video": {
-        "provider": "self-hosted",
-        "model": "wan-2.2",
-        "quantization": "fp8",
-        "min_vram_gb": 24,
-        "endpoint": "http://inference:8000/v1/wan/generate"
+        "provider": "pollinations",
+        "model": "wan",
+        "endpoint": "https://gen.pollinations.ai/v1/images/generations"
       },
       "video_to_video": {
         "provider": "self-hosted",

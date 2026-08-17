@@ -216,15 +216,56 @@ func (s *JobService) CompleteWithVideo(ctx context.Context, jobID, userID, video
 	return nil
 }
 
-// MarkFailed updates a job's status to FAILED with an error message.
+// MarkFailed updates a job's status to FAILED with an error message and atomically
+// refunds the deducted credits back to the user's credit balance (FR-1.2).
 func (s *JobService) MarkFailed(ctx context.Context, jobID, message string) error {
-	_, err := s.pool.Exec(ctx,
-		`UPDATE jobs SET status = 'FAILED', error_message = $2, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1 AND status <> 'COMPLETED'`, jobID, message)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("mark job failed: %w", err)
+		return fmt.Errorf("begin mark failed tx: %w", err)
 	}
-	return nil
+	defer tx.Rollback(ctx)
+
+	var userID string
+	var cost int
+	var status string
+	err = tx.QueryRow(ctx,
+		`SELECT user_id, credits_cost, status FROM jobs WHERE id = $1`, jobID).
+		Scan(&userID, &cost, &status)
+	if err != nil {
+		return fmt.Errorf("find job for failure: %w", err)
+	}
+
+	// If the job is already completed, failed, or cancelled, do not refund.
+	if status == "COMPLETED" || status == "FAILED" || status == "CANCELLED" {
+		return nil
+	}
+
+	// Update job status.
+	_, err = tx.Exec(ctx,
+		`UPDATE jobs SET status = 'FAILED', error_message = $2, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1`, jobID, message)
+	if err != nil {
+		return fmt.Errorf("update job status to failed: %w", err)
+	}
+
+	// Refund credits to user balance.
+	_, err = tx.Exec(ctx,
+		`INSERT INTO user_credits (user_id, balance) VALUES ($1, $2)
+		 ON CONFLICT (user_id) DO UPDATE SET balance = user_credits.balance + $2,
+		     updated_at = CURRENT_TIMESTAMP`, userID, cost)
+	if err != nil {
+		return fmt.Errorf("refund failed job credits: %w", err)
+	}
+
+	// Audit the refund in ledger.
+	_, err = tx.Exec(ctx,
+		`INSERT INTO credit_ledger (user_id, amount, reason, reference_id)
+		 VALUES ($1, $2, 'REFUND_JOB_FAILED', $3)`, userID, cost, jobID)
+	if err != nil {
+		return fmt.Errorf("audit failed job refund ledger: %w", err)
+	}
+
+	return tx.Commit(ctx)
 }
 
 // CancelJob flips a QUEUED job to CANCELLED and returns the job so the caller

@@ -31,8 +31,8 @@ func LoadRoute(path, tier, jobType string) (modelRoute, error) {
 	if !ok {
 		return modelRoute{}, fmt.Errorf("no %s route for %s", tier, jobType)
 	}
-	if route.Provider != "self-hosted" || route.Endpoint == "" {
-		return modelRoute{}, fmt.Errorf("route %s/%s is not a self-hosted inference route", tier, jobType)
+	if route.Provider == "" {
+		return modelRoute{}, fmt.Errorf("route %s/%s has no provider", tier, jobType)
 	}
 	return route, nil
 }

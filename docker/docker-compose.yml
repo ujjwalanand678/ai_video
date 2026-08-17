@@ -68,6 +68,8 @@ services:
       MEDIA_STORAGE_PATH: "/data"
       MODEL_CONFIG_PATH: "/app/config/modelConfig.json"
       WORKER_WEBHOOK_URL: "http://api:8080/api/v1/video/generate-webhook"
+      # POLLINATIONS_API_KEY is loaded from env_file (backend/.env) above.
+      # It must NOT be placed here directly. The env_file supplies it securely.
     volumes:
       - ../videos_image_storage:/data
     depends_on:
@@ -109,17 +111,17 @@ services:
       redis:
         condition: service_healthy
 
-  inference:
-    build:
-      context: ..
-      dockerfile: docker/inference.Dockerfile
-    container_name: ai-video-inference
-    environment:
-      MEDIA_STORAGE_PATH: "/data"
-    ports:
-      - "8000:8000"
-    volumes:
-      - ../videos_image_storage:/data
+  # inference:
+  #   build:
+  #     context: ..
+  #     dockerfile: docker/inference.Dockerfile
+  #   container_name: ai-video-inference
+  #   environment:
+  #     MEDIA_STORAGE_PATH: "/data"
+  #   ports:
+  #     - "8000:8000"
+  #   volumes:
+  #     - ../videos_image_storage:/data
 
 volumes:
   db_data:

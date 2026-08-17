@@ -49,6 +49,10 @@ type Config struct {
 	// WorkerWebhookURL is the gateway endpoint media-worker posts webhooks to.
 	WorkerWebhookURL string
 
+	// PollinationsAPIKey is the Bearer token for gen.pollinations.ai.
+	// Read only by the worker; never exposed to the frontend or logged.
+	PollinationsAPIKey string
+
 	// WatchdogIntervalSeconds is how often the watchdog scans for stuck jobs.
 	WatchdogIntervalSeconds int
 
@@ -91,9 +95,10 @@ func Load() *Config {
 		R2BucketName:    getEnv("R2_BUCKET_NAME", "aivideo-media"),
 		R2PublicBaseURL: getEnv("R2_PUBLIC_BASE_URL", "https://cdn.example.com"),
 
-		MediaStoragePath: getEnv("MEDIA_STORAGE_PATH", "./videos_image_storage"),
-		ModelConfigPath:  getEnv("MODEL_CONFIG_PATH", "./config/modelConfig.json"),
-		WorkerWebhookURL: getEnv("WORKER_WEBHOOK_URL", "http://localhost:8080/api/v1/video/generate-webhook"),
+		MediaStoragePath:   getEnv("MEDIA_STORAGE_PATH", "./videos_image_storage"),
+		ModelConfigPath:    getEnv("MODEL_CONFIG_PATH", "./config/modelConfig.json"),
+		WorkerWebhookURL:   getEnv("WORKER_WEBHOOK_URL", "http://localhost:8080/api/v1/video/generate-webhook"),
+		PollinationsAPIKey: getEnv("POLLINATIONS_API_KEY", ""),
 
 		WatchdogIntervalSeconds: getEnvInt("WATCHDOG_INTERVAL_SECONDS", 30),
 		WatchdogTimeoutSeconds:  getEnvInt("WATCHDOG_TIMEOUT_SECONDS", 300),

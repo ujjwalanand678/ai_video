@@ -93,6 +93,10 @@ func main() {
 					continue
 				}
 				dur, _ := worker.FFProbeDuration(ctx, in.OutputPath)
+				providerUsed := in.ProviderUsed
+				if providerUsed == "" {
+					providerUsed = "pollinations-wan"
+				}
 				err := webhook.Send(ctx, cfg.WorkerWebhookURL, webhook.Payload{
 					JobID:        in.JobID,
 					UserID:       in.UserID,
@@ -100,7 +104,7 @@ func main() {
 					VideoURL:     "/media/processed/" + in.JobID + ".mp4",
 					PosterURL:    "/media/posters/" + in.JobID + ".jpg",
 					DurationMS:   dur,
-					ProviderUsed: "local-ffmpeg",
+					ProviderUsed: providerUsed,
 				}, 3)
 				if err != nil {
 					log.Printf("[media-worker] webhook %s: %v", in.JobID, err)

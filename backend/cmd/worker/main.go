@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -111,9 +113,27 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 	if err != nil {
 		return err
 	}
-	gen, err := providers.NewInferenceProvider(route.Endpoint)
-	if err != nil {
-		return err
+	var gen providers.VideoProvider
+	switch route.Provider {
+	case "pollinations":
+		polKey := cfg.PollinationsAPIKey
+		if polKey == "" {
+			polKey = os.Getenv("POLLINATIONS_API_KEY")
+		}
+		p, err := providers.NewPollinationsProvider(polKey)
+		if err != nil {
+			return fmt.Errorf("pollinations provider init: %w", err)
+		}
+		gen = p
+	case "huggingface":
+		hfToken := os.Getenv("HUGGINGFACE_TOKEN")
+		gen = providers.NewHuggingFaceProvider(hfToken)
+	default:
+		var initErr error
+		gen, initErr = providers.NewInferenceProvider(route.Endpoint)
+		if initErr != nil {
+			return initErr
+		}
 	}
 	duration, aspect := job.Settings.DurationSec, job.Settings.AspectRatio
 	if duration <= 0 {
@@ -122,10 +142,11 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 	if aspect == "" {
 		aspect = "16:9"
 	}
+	outDir := filepath.Join(cfg.MediaStoragePath, "temp")
 	result, err := gen.Generate(ctx, providers.InferenceRequest{
 		JobID: job.JobID, Prompt: job.Prompt, Type: job.Type, Model: route.Model, MediaURL: job.MediaURL,
 		DurationSec: duration, AspectRatio: aspect,
-	})
+	}, outDir)
 	if err != nil {
 		return err
 	}
@@ -140,6 +161,7 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 		ExtractPoster: true,
 		OutputPath:    cfg.MediaStoragePath + "/processed/" + job.JobID + ".mp4",
 		PosterPath:    cfg.MediaStoragePath + "/posters/" + job.JobID + ".jpg",
+		ProviderUsed:  result.ModelName,
 	})
 	if err != nil {
 		return err

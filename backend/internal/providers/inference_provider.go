@@ -43,7 +43,7 @@ func NewInferenceProvider(endpoint string) (*InferenceProvider, error) {
 	return &InferenceProvider{endpoint: endpoint, client: &http.Client{Timeout: 15 * time.Minute}}, nil
 }
 
-func (p *InferenceProvider) Generate(ctx context.Context, req InferenceRequest) (*InferenceResponse, error) {
+func (p *InferenceProvider) Generate(ctx context.Context, req InferenceRequest, outDir string) (*InferenceResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("marshal inference request: %w", err)
