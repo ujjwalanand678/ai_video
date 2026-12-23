@@ -104,6 +104,7 @@ func main() {
 					VideoURL:     "/media/processed/" + in.JobID + ".mp4",
 					PosterURL:    "/media/posters/" + in.JobID + ".jpg",
 					DurationMS:   dur,
+					AspectRatio:  in.AspectRatio,
 					ProviderUsed: providerUsed,
 				}, 3)
 				if err != nil {

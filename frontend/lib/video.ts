@@ -1,4 +1,4 @@
-import { apiFetch, resolveApiUrl } from "./api";
+import { ApiError, apiFetch, resolveApiUrl } from "./api";
 
 export interface VideoJob {
   job_id: string;
@@ -20,12 +20,14 @@ export interface GenerateVideoResponse {
 
 export interface VideoItem {
   id: string;
-  job_id: string;
-  video_url: string;
-  poster_url: string;
-  duration: number;
-  aspect_ratio: string;
-  provider_used: string;
+  job_id?: string;
+  title?: string;
+  video_url?: string;
+  poster_url?: string;
+  thumb_url?: string;
+  duration?: number;
+  aspect_ratio?: string;
+  provider_used?: string;
   prompt: string;
   created_at: string;
 }
@@ -33,8 +35,8 @@ export interface VideoItem {
 export interface VideoListResponse {
   data: VideoItem[];
   pagination: {
-    page: string;
-    limit: string;
+    page: string | number;
+    limit: string | number;
     total: number;
   };
 }
@@ -61,15 +63,32 @@ export async function uploadImage(token: string, file: File): Promise<string> {
   }, token);
 
   const isLocalUpload = upload.url.startsWith("/");
-  const response = await fetch(resolveApiUrl(upload.url), {
-    method: "PUT",
-    headers: {
-      "Content-Type": file.type || "application/octet-stream",
-      ...(isLocalUpload ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: file,
-  });
-  if (!response.ok) throw new Error("Image upload failed");
+  const targetUrl = resolveApiUrl(upload.url);
+  let response: Response;
+  try {
+    response = await fetch(targetUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+        ...(isLocalUpload ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: file,
+    });
+  } catch {
+    throw new ApiError(
+      isLocalUpload
+        ? "Could not reach the upload endpoint on the API server."
+        : "Storage upload URL is unreachable. Configure real JWT/storage keys on the backend.",
+      0
+    );
+  }
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => ({} as { error?: string; message?: string }));
+    throw new ApiError(
+      errBody.error || errBody.message || `Image upload failed (HTTP ${response.status}).`,
+      response.status
+    );
+  }
 
   return `/uploads/${upload.key}`;
 }
@@ -80,15 +99,20 @@ export async function generateVideo(
   type: "text_to_video" | "image_to_video" = "text_to_video",
   mediaUrl?: string,
   durationSec = 5,
-  aspectRatio = "16:9"
+  aspectRatio = "16:9",
+  model?: string
 ): Promise<GenerateVideoResponse> {
   const body: GenerateRequest = {
     prompt,
     type,
     duration_sec: durationSec,
     aspect_ratio: aspectRatio,
+    ...(model ? { model } : {}),
     ...(mediaUrl ? { media_url: mediaUrl } : {}),
-    settings: mediaUrl ? { media_url: mediaUrl } : {},
+    settings: {
+      ...(mediaUrl ? { media_url: mediaUrl } : {}),
+      ...(model ? { model } : {}),
+    },
   };
   return apiFetch<GenerateVideoResponse>("/video/generate", {
     method: "POST",
@@ -103,16 +127,63 @@ export async function getJobStatus(
   return apiFetch<VideoJob>(`/jobs/${jobId}`, {}, token);
 }
 
+export type VideoSortOption = "newest" | "oldest" | "duration";
+
 export async function listVideos(
   token: string,
   page = 1,
-  limit = 20
+  limit = 20,
+  sort: VideoSortOption = "newest"
 ): Promise<VideoListResponse> {
-  return apiFetch<VideoListResponse>(
-    `/videos?page=${page}&limit=${limit}`,
-    {},
-    token
-  );
+  const params = new URLSearchParams({
+    page: String(page),
+    limit: String(limit),
+    sort,
+  });
+  return apiFetch<VideoListResponse>(`/videos?${params.toString()}`, {}, token);
+}
+
+export async function importVideo(
+  token: string,
+  file: File,
+  prompt: string,
+  aspectRatio = "16:9",
+  source = "google-flow"
+): Promise<VideoItem> {
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8081/api/v1";
+  const form = new FormData();
+  form.append("file", file);
+  if (prompt.trim()) form.append("prompt", prompt.trim());
+  form.append("aspect_ratio", aspectRatio);
+  form.append("source", source);
+
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/videos/import`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: form,
+    });
+  } catch {
+    throw new ApiError("Could not reach the API server to import the video.", 0);
+  }
+
+  const data = await res.json().catch(() => ({} as { error?: string; message?: string }));
+  if (!res.ok) {
+    throw new ApiError(data.error || data.message || `Import failed (HTTP ${res.status}).`, res.status);
+  }
+  return data as VideoItem;
+}
+
+// Backend videos.duration stores milliseconds from ffprobe; handle seconds cleanly too.
+export function formatDurationSeconds(duration?: number): string | undefined {
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0) {
+    return undefined;
+  }
+  const seconds = duration >= 100 ? Math.round(duration / 1000) : Math.round(duration);
+  return `${seconds}s`;
 }
 
 // Resolve a backend-relative media path to a full URL.

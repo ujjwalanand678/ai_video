@@ -23,6 +23,7 @@ type PostProcessInput struct {
 	MixAudio      bool   `json:"mix_audio"`
 	OutputPath    string `json:"output_path"`
 	PosterPath    string `json:"poster_path"`
+	AspectRatio   string `json:"aspect_ratio,omitempty"`
 	// ProviderUsed is the AI provider/model that produced the source video.
 	// Passed through to the completion webhook and stored in the videos table.
 	ProviderUsed string `json:"provider_used,omitempty"`
@@ -73,8 +74,9 @@ func Process(ctx context.Context, in *PostProcessInput) error {
 
 	args := []string{"-y", "-i", in.SourcePath}
 
-	// Optional audio mix (re-encode with AAC for compatibility).
-	if in.MixAudio {
+	// Preserve audio when requested or when the source video already contains
+	// an audio stream (e.g., native speech/lip-sync from AI video providers).
+	if in.MixAudio || FFProbeHasAudio(ctx, in.SourcePath) {
 		args = append(args, "-c:a", "aac")
 	} else {
 		args = append(args, "-an")

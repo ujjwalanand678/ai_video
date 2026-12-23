@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ type videoJob struct {
 	Settings struct {
 		DurationSec int    `json:"duration_sec"`
 		AspectRatio string `json:"aspect_ratio"`
+		Model       string `json:"model"`
 	} `json:"settings"`
 }
 
@@ -51,6 +53,20 @@ func main() {
 	}
 	defer db.Close()
 	jobs := services.NewJobService(db.Pool, rdb)
+	var pkSvc *services.ProviderKeyService
+	if cfg.WebhookSecret != "" {
+		if svc, pkErr := services.NewProviderKeyService(db.Pool, cfg.WebhookSecret, map[string]string{
+			"gemini":       cfg.GeminiAPIKey,
+			"json2video":   cfg.JSON2VideoAPIKey,
+			"fal_ai":       cfg.FalKey,
+			"pollinations": cfg.PollinationsAPIKey,
+			"huggingface":  os.Getenv("HUGGINGFACE_TOKEN"),
+		}); pkErr == nil {
+			pkSvc = svc
+		} else {
+			log.Printf("[worker] warning: provider key service disabled: %v", pkErr)
+		}
+	}
 
 	log.Println("[worker] consumer started (self-hosted inference routing)")
 
@@ -79,7 +95,7 @@ func main() {
 			continue
 		}
 		publishJobEvent(ctx, rdb, "job.started", job.JobID, 0, "", "")
-		if err := process(ctx, &job, cfg, rdb); err != nil {
+		if err := process(ctx, &job, cfg, rdb, pkSvc); err != nil {
 			log.Printf("[worker] job %s failed: %v", job.JobID, err)
 			if dbErr := jobs.MarkFailed(ctx, job.JobID, err.Error()); dbErr != nil {
 				log.Printf("[worker] persist failure: %v", dbErr)
@@ -108,32 +124,51 @@ func publishJobEvent(ctx context.Context, rdb *queue.Redis, evType, jobID string
 	}
 }
 
-func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.Redis) error {
+func resolveModelRoute(cfg *config.Config, job *videoJob) (provider, model, endpoint string, generateAudio bool, err error) {
+	switch strings.TrimSpace(job.Settings.Model) {
+	case "local-ffmpeg/zoompan-v1":
+		return "local-ffmpeg", "zoompan-v1", "", false, nil
+	case "gemini/veo-flow":
+		return "gemini", cfg.GeminiVeoModel, "", true, nil
+	case "json2video/flux-movie":
+		return "json2video", "flux-schnell", "", false, nil
+	case "pollinations/wan":
+		return "pollinations", "wan", "https://gen.pollinations.ai/v1/images/generations", false, nil
+	case "huggingface/flux-ffmpeg":
+		return "huggingface", "black-forest-labs/FLUX.1-schnell", "", false, nil
+	case "fal-ai/ltx-video":
+		return "fal_ai", "fal-ai/ltx-video", "", false, nil
+	case "self-hosted/skyreels-v3":
+		return "self-hosted", "skyreels-v3", "http://inference:8000/v1/skyreels/generate", false, nil
+	case "fal-ai/kling-video/v3/standard":
+		m := "fal-ai/kling-video/v3/standard/text-to-video"
+		if job.Type == "image_to_video" {
+			m = "fal-ai/kling-video/v3/standard/image-to-video"
+		}
+		return "fal_ai", m, "", true, nil
+	case "fal-ai/kling-video/v3/pro":
+		m := "fal-ai/kling-video/v3/pro/text-to-video"
+		if job.Type == "image_to_video" {
+			m = "fal-ai/kling-video/v3/pro/image-to-video"
+		}
+		return "fal_ai", m, "", true, nil
+	}
+
 	route, err := providers.LoadRoute(cfg.ModelConfigPath, "free_tier", job.Type)
 	if err != nil {
-		return err
+		return "", "", "", false, err
 	}
-	var gen providers.VideoProvider
-	switch route.Provider {
-	case "pollinations":
-		polKey := cfg.PollinationsAPIKey
-		if polKey == "" {
-			polKey = os.Getenv("POLLINATIONS_API_KEY")
-		}
-		p, err := providers.NewPollinationsProvider(polKey)
-		if err != nil {
-			return fmt.Errorf("pollinations provider init: %w", err)
-		}
-		gen = p
-	case "huggingface":
-		hfToken := os.Getenv("HUGGINGFACE_TOKEN")
-		gen = providers.NewHuggingFaceProvider(hfToken)
-	default:
-		var initErr error
-		gen, initErr = providers.NewInferenceProvider(route.Endpoint)
-		if initErr != nil {
-			return initErr
-		}
+	audio := true
+	if route.GenerateAudio != nil {
+		audio = *route.GenerateAudio
+	}
+	return route.Provider, route.Model, route.Endpoint, audio, nil
+}
+
+func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.Redis, pkSvc *services.ProviderKeyService) error {
+	routeProvider, routeModel, routeEndpoint, routeAudio, err := resolveModelRoute(cfg, job)
+	if err != nil {
+		return err
 	}
 	duration, aspect := job.Settings.DurationSec, job.Settings.AspectRatio
 	if duration <= 0 {
@@ -143,14 +178,111 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 		aspect = "16:9"
 	}
 	outDir := filepath.Join(cfg.MediaStoragePath, "temp")
-	result, err := gen.Generate(ctx, providers.InferenceRequest{
-		JobID: job.JobID, Prompt: job.Prompt, Type: job.Type, Model: route.Model, MediaURL: job.MediaURL,
-		DurationSec: duration, AspectRatio: aspect,
-	}, outDir)
-	if err != nil {
-		return err
+
+	var outPath, providerUsed string
+	if routeProvider == "local-ffmpeg" {
+		var sourceMediaPath string
+		if job.MediaURL != "" {
+			rel := strings.TrimPrefix(job.MediaURL, "/")
+			candidate := filepath.Join(cfg.MediaStoragePath, rel)
+			cleanedRoot := filepath.Clean(cfg.MediaStoragePath)
+			cleanedCandidate := filepath.Clean(candidate)
+			if !strings.HasPrefix(cleanedCandidate+string(os.PathSeparator), cleanedRoot+string(os.PathSeparator)) {
+				return fmt.Errorf("invalid media_url: escapes storage root")
+			}
+			if _, statErr := os.Stat(cleanedCandidate); statErr != nil {
+				return fmt.Errorf("source image not found: %w", statErr)
+			}
+			sourceMediaPath = cleanedCandidate
+		}
+		outPath = filepath.Join(outDir, job.JobID+".mp4")
+		fp := providers.NewFreeProvider()
+		if _, _, err := fp.Generate(ctx, job.Prompt, job.Type, duration, aspect, sourceMediaPath, outPath); err != nil {
+			return err
+		}
+		providerUsed = "local-ffmpeg/" + routeModel
+	} else {
+		var gen providers.VideoProvider
+		switch routeProvider {
+		case "gemini":
+			gemKey := cfg.GeminiAPIKey
+			if pkSvc != nil {
+				gemKey = pkSvc.ResolveKey(ctx, job.UserID, "gemini")
+			} else if gemKey == "" {
+				gemKey = os.Getenv("GEMINI_API_KEY")
+			}
+			p, err := providers.NewGeminiProvider(
+				gemKey,
+				providers.WithGeminiBaseURL(cfg.GeminiBaseURL),
+				providers.WithGeminiDefaultModel(cfg.GeminiVeoModel),
+			)
+			if err != nil {
+				return err
+			}
+			gen = p
+		case "json2video":
+			j2vKey := cfg.JSON2VideoAPIKey
+			if pkSvc != nil {
+				j2vKey = pkSvc.ResolveKey(ctx, job.UserID, "json2video")
+			} else if j2vKey == "" {
+				j2vKey = os.Getenv("JSON2VIDEO_API_KEY")
+			}
+			p, err := providers.NewJSON2VideoProvider(j2vKey)
+			if err != nil {
+				return err
+			}
+			gen = p
+		case "fal_ai":
+			falKey := cfg.FalKey
+			if pkSvc != nil {
+				falKey = pkSvc.ResolveKey(ctx, job.UserID, "fal_ai")
+			} else if falKey == "" {
+				falKey = os.Getenv("FAL_KEY")
+			}
+			p, err := providers.NewFalProvider(
+				falKey,
+				providers.WithFalBaseURL(cfg.FalBaseURL),
+				providers.WithFalAudio(routeAudio),
+			)
+			if err != nil {
+				return err
+			}
+			gen = p
+		case "pollinations":
+			polKey := cfg.PollinationsAPIKey
+			if pkSvc != nil {
+				polKey = pkSvc.ResolveKey(ctx, job.UserID, "pollinations")
+			} else if polKey == "" {
+				polKey = os.Getenv("POLLINATIONS_API_KEY")
+			}
+			p, err := providers.NewPollinationsProvider(polKey)
+			if err != nil {
+				return fmt.Errorf("pollinations provider init: %w", err)
+			}
+			gen = p
+		case "huggingface":
+			hfToken := os.Getenv("HUGGINGFACE_TOKEN")
+			if pkSvc != nil {
+				hfToken = pkSvc.ResolveKey(ctx, job.UserID, "huggingface")
+			}
+			gen = providers.NewHuggingFaceProvider(hfToken)
+		default:
+			var initErr error
+			gen, initErr = providers.NewInferenceProvider(routeEndpoint)
+			if initErr != nil {
+				return initErr
+			}
+		}
+		result, err := gen.Generate(ctx, providers.InferenceRequest{
+			JobID: job.JobID, Prompt: job.Prompt, Type: job.Type, Model: routeModel, MediaURL: job.MediaURL,
+			DurationSec: duration, AspectRatio: aspect,
+		}, outDir)
+		if err != nil {
+			return err
+		}
+		outPath = result.VideoPath
+		providerUsed = result.ModelName
 	}
-	outPath := result.VideoPath
 	if outPath == "" {
 		return fmt.Errorf("inference service did not return a video path")
 	}
@@ -161,7 +293,8 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 		ExtractPoster: true,
 		OutputPath:    cfg.MediaStoragePath + "/processed/" + job.JobID + ".mp4",
 		PosterPath:    cfg.MediaStoragePath + "/posters/" + job.JobID + ".jpg",
-		ProviderUsed:  result.ModelName,
+		AspectRatio:   aspect,
+		ProviderUsed:  providerUsed,
 	})
 	if err != nil {
 		return err
@@ -169,6 +302,6 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 	if err := rdb.PushMediaJob(ctx, string(task)); err != nil {
 		return err
 	}
-	log.Printf("[worker] job %s generated by %s, media task queued", job.JobID, route.Model)
+	log.Printf("[worker] job %s generated by %s, media task queued", job.JobID, routeModel)
 	return nil
 }

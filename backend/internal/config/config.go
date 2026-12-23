@@ -53,6 +53,19 @@ type Config struct {
 	// Read only by the worker; never exposed to the frontend or logged.
 	PollinationsAPIKey string
 
+	// FalKey and FalBaseURL configure the fal.ai Queue REST API provider.
+	FalKey     string
+	FalBaseURL string
+
+	// GeminiAPIKey, GeminiBaseURL, and GeminiVeoModel configure the official
+	// Google Gemini API (Veo) video provider used by "Google Flow AI".
+	GeminiAPIKey   string
+	GeminiBaseURL  string
+	GeminiVeoModel string
+
+	// JSON2VideoAPIKey configures the JSON2Video REST API v2 provider.
+	JSON2VideoAPIKey string
+
 	// WatchdogIntervalSeconds is how often the watchdog scans for stuck jobs.
 	WatchdogIntervalSeconds int
 
@@ -99,6 +112,12 @@ func Load() *Config {
 		ModelConfigPath:    getEnv("MODEL_CONFIG_PATH", "./config/modelConfig.json"),
 		WorkerWebhookURL:   getEnv("WORKER_WEBHOOK_URL", "http://localhost:8080/api/v1/video/generate-webhook"),
 		PollinationsAPIKey: getEnv("POLLINATIONS_API_KEY", ""),
+		FalKey:             getEnv("FAL_KEY", ""),
+		FalBaseURL:         getEnv("FAL_BASE_URL", "https://queue.fal.run"),
+		GeminiAPIKey:       getEnv("GEMINI_API_KEY", ""),
+		GeminiBaseURL:      getEnv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"),
+		GeminiVeoModel:     getEnv("GEMINI_VEO_MODEL", "gemini-omni-1.2-flash"),
+		JSON2VideoAPIKey:   getEnv("JSON2VIDEO_API_KEY", ""),
 
 		WatchdogIntervalSeconds: getEnvInt("WATCHDOG_INTERVAL_SECONDS", 30),
 		WatchdogTimeoutSeconds:  getEnvInt("WATCHDOG_TIMEOUT_SECONDS", 300),

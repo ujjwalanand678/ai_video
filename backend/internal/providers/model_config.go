@@ -11,9 +11,10 @@ type modelConfig struct {
 }
 
 type modelRoute struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Endpoint string `json:"endpoint"`
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	Endpoint      string `json:"endpoint"`
+	GenerateAudio *bool  `json:"generate_audio,omitempty"`
 }
 
 // LoadRoute reads the single worker routing configuration. The demo currently

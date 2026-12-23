@@ -100,6 +100,13 @@ func main() {
 			RazorpaySecret:  cfg.RazorpaySecret,
 			RazorpayWebhook: cfg.RazorpayWebhookSec,
 		},
+		ProviderKeyDefaults: map[string]string{
+			"gemini":       cfg.GeminiAPIKey,
+			"json2video":   cfg.JSON2VideoAPIKey,
+			"fal_ai":       cfg.FalKey,
+			"pollinations": cfg.PollinationsAPIKey,
+			"huggingface":  os.Getenv("HUGGINGFACE_TOKEN"),
+		},
 	})
 
 	srv := &http.Server{

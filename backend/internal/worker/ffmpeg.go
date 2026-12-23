@@ -49,6 +49,24 @@ func FFProbeDuration(ctx context.Context, path string) (int, error) {
 	return int(d * 1000), nil
 }
 
+// FFProbeHasAudio reports whether the media file contains at least one audio stream.
+func FFProbeHasAudio(ctx context.Context, path string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error",
+		"-select_streams", "a:0",
+		"-show_entries", "stream=codec_type",
+		"-of", "csv=p=0",
+		path)
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return len(out) > 0
+}
+
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s

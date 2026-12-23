@@ -79,9 +79,10 @@
 
 /* ── Sidebar ──────────────────────────────────── */
 .nexa-sidebar { display: flex; flex-direction: column; border-right: 1px solid rgba(255,255,255,.07); background: rgba(10,13,26,.85); backdrop-filter: blur(20px); }
-.nexa-nav-item { display: flex; align-items: center; gap: .75rem; border-radius: .8rem; padding: .65rem .9rem; font-size: .85rem; font-weight: 500; color: #94a3b8; transition: .2s; }
+.nexa-nav-item { display: flex; width: 100%; align-items: center; gap: .75rem; border-radius: .8rem; border: 1px solid transparent; padding: .65rem .9rem; font-size: .85rem; font-weight: 500; color: #94a3b8; text-align: left; cursor: pointer; text-decoration: none; transition: .2s; }
 .nexa-nav-item:hover { background: rgba(255,255,255,.05); color: #e2e8f0; }
-.nexa-nav-item.active { background: linear-gradient(110deg, rgba(124,58,237,.2), rgba(79,70,229,.15)); color: #c4b5fd; border: 1px solid rgba(139,92,246,.25); }
+.nexa-nav-item:focus-visible { outline: 2px solid rgba(167,139,250,.7); outline-offset: 2px; }
+.nexa-nav-item.active { background: linear-gradient(110deg, rgba(124,58,237,.2), rgba(79,70,229,.15)); color: #c4b5fd; border-color: rgba(139,92,246,.25); }
 
 /* ── Animations ───────────────────────────────── */
 @keyframes nexa-shimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }

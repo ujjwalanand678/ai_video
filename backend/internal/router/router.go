@@ -43,8 +43,9 @@ type Dependencies struct {
 	// Nil disables the WS endpoint (503).
 	WebSocketHub *websocket.Hub
 
-	StorageConfig services.StorageConfig
-	BillingConfig services.BillingConfig
+	StorageConfig       services.StorageConfig
+	BillingConfig       services.BillingConfig
+	ProviderKeyDefaults map[string]string
 }
 
 // New builds the Gin engine with all registered routes and middleware.
@@ -108,6 +109,7 @@ func New(deps Dependencies) *gin.Engine {
 		listVideosH  gin.HandlerFunc = handlers.ListVideosHandler
 	)
 	var bwh *handlers.BillingWebhookHandler
+	var pkh *handlers.ProviderKeyHandler
 
 	var webhookH gin.HandlerFunc = handlers.GenerateWebhookHandler
 
@@ -130,6 +132,11 @@ func New(deps Dependencies) *gin.Engine {
 		payments := services.NewPaymentService(deps.DB.Pool)
 		rh := handlers.NewRealHandler(repo, credits, jobSvc, storage, billing)
 		bwh = handlers.NewBillingWebhookHandler(payments, deps.BillingConfig.StripeWebhook, deps.BillingConfig.RazorpayWebhook)
+		if deps.WebhookSecret != "" {
+			if pkSvc, err := services.NewProviderKeyService(deps.DB.Pool, deps.WebhookSecret, deps.ProviderKeyDefaults); err == nil {
+				pkh = handlers.NewProviderKeyHandler(pkSvc)
+			}
+		}
 
 		if deps.Redis != nil && deps.WebhookSecret != "" {
 			rwh := handlers.NewRealWebhookHandler(jobSvc, deps.Redis)
@@ -171,6 +178,11 @@ func New(deps Dependencies) *gin.Engine {
 		user.GET("/profile", profileH)
 		user.GET("/credits", creditsH)
 		user.GET("/invoices", invoicesH)
+		if pkh != nil {
+			user.GET("/provider-keys", pkh.List)
+			user.PUT("/provider-keys/:provider", pkh.Upsert)
+			user.DELETE("/provider-keys/:provider", pkh.Delete)
+		}
 	}
 
 	// --- Credit packages (JWT) ---
@@ -207,6 +219,9 @@ func New(deps Dependencies) *gin.Engine {
 	}
 
 	api.GET("/videos", authMiddleware, listVideosH)
+	if deps.DB != nil {
+		api.POST("/videos/import", authMiddleware, handlers.ImportVideoHandler(deps.DB, deps.MediaStoragePath))
+	}
 
 	// --- Static media (Phase 3): serve processed videos & posters ---
 	if deps.MediaStoragePath != "" {
