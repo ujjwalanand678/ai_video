@@ -113,10 +113,19 @@ func runCycle(ctx context.Context, db *database.DB, rdb *queue.Redis, cfg *confi
 	}
 
 	for _, j := range stuck {
+		refunded := false
 		if err := begin(func(tx pgx.Tx) error {
+			// Re-check status with a row lock inside the transaction to prevent double refunds.
+			var currentStatus string
+			if err := tx.QueryRow(ctx, `SELECT status FROM jobs WHERE id = $1 FOR UPDATE`, j.ID).Scan(&currentStatus); err != nil {
+				return err
+			}
+			if currentStatus != "PROCESSING" {
+				return nil
+			}
 			// Mark FAILED with a clear reason.
 			if _, err := tx.Exec(ctx, `
-				UPDATE jobs SET status = 'FAILED', progress = 0, error_message = 'TERMINATED_BY_WATCHDOG'
+				UPDATE jobs SET status = 'FAILED', progress = 0, error_message = 'TERMINATED_BY_WATCHDOG', updated_at = CURRENT_TIMESTAMP
 				WHERE id = $1 AND status = 'PROCESSING'`, j.ID); err != nil {
 				return err
 			}
@@ -127,12 +136,18 @@ func runCycle(ctx context.Context, db *database.DB, rdb *queue.Redis, cfg *confi
 				return err
 			}
 			// Audit the refund.
-			_, err := tx.Exec(ctx, `
+			if _, err := tx.Exec(ctx, `
 				INSERT INTO credit_ledger (user_id, amount, reason, reference_id)
-				VALUES ($1, $2, 'REFUND_TIMEOUT', $3::uuid)`, j.UserID, j.CreditsCost, j.ID)
-			return err
+				VALUES ($1, $2, 'REFUND_TIMEOUT', $3::uuid)`, j.UserID, j.CreditsCost, j.ID); err != nil {
+				return err
+			}
+			refunded = true
+			return nil
 		}); err != nil {
 			log.Printf("[watchdog] fail job %s: %v", j.ID, err)
+			continue
+		}
+		if !refunded {
 			continue
 		}
 

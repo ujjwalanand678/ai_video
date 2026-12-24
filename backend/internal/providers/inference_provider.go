@@ -16,17 +16,20 @@ import (
 // be visible as a failed job rather than silently producing a placeholder.
 type InferenceProvider struct {
 	endpoint string
+	token    string
 	client   *http.Client
 }
 
 type InferenceRequest struct {
-	JobID       string `json:"job_id"`
-	Prompt      string `json:"prompt"`
-	Type        string `json:"type"`
-	Model       string `json:"model"`
-	MediaURL    string `json:"media_url,omitempty"`
-	DurationSec int    `json:"duration_sec"`
-	AspectRatio string `json:"aspect_ratio"`
+	JobID          string `json:"job_id"`
+	Prompt         string `json:"prompt"`
+	NegativePrompt string `json:"negative_prompt,omitempty"`
+	Type           string `json:"type"`
+	Model          string `json:"model"`
+	MediaURL       string `json:"media_url,omitempty"`
+	DurationSec    int    `json:"duration_sec"`
+	AspectRatio    string `json:"aspect_ratio"`
+	Resolution     string `json:"resolution,omitempty"`
 }
 
 type InferenceResponse struct {
@@ -36,11 +39,22 @@ type InferenceResponse struct {
 	ModelName  string `json:"model_name"`
 }
 
-func NewInferenceProvider(endpoint string) (*InferenceProvider, error) {
+func NewInferenceProvider(endpoint string, opts ...func(*InferenceProvider)) (*InferenceProvider, error) {
 	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
 		return nil, fmt.Errorf("inference endpoint must be an HTTP URL")
 	}
-	return &InferenceProvider{endpoint: endpoint, client: &http.Client{Timeout: 15 * time.Minute}}, nil
+	p := &InferenceProvider{endpoint: endpoint, client: &http.Client{Timeout: 15 * time.Minute}}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p, nil
+}
+
+// WithInferenceToken attaches a Bearer token for authenticated remote GPU servers.
+func WithInferenceToken(token string) func(*InferenceProvider) {
+	return func(p *InferenceProvider) {
+		p.token = strings.TrimSpace(token)
+	}
 }
 
 func (p *InferenceProvider) Generate(ctx context.Context, req InferenceRequest, outDir string) (*InferenceResponse, error) {
@@ -53,6 +67,9 @@ func (p *InferenceProvider) Generate(ctx context.Context, req InferenceRequest, 
 		return nil, fmt.Errorf("build inference request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.token)
+	}
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("call inference service: %w", err)

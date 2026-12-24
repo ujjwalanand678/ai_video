@@ -36,10 +36,12 @@ func TestMaskKeyHint(t *testing.T) {
 }
 
 func TestIsValidProvider(t *testing.T) {
-	if !IsValidProvider("gemini") || !IsValidProvider("fal_ai") || !IsValidProvider("pollinations") || !IsValidProvider("huggingface") {
-		t.Fatal("expected supported providers to be valid")
+	for _, p := range []string{"gemini", "json2video", "fal_ai", "pollinations", "huggingface", "runway", "luma", "replicate"} {
+		if !IsValidProvider(p) {
+			t.Fatalf("expected provider %q to be valid", p)
+		}
 	}
-	if IsValidProvider("unknown") {
-		t.Fatal("expected unknown provider to be invalid")
+	if IsValidProvider("unknown") || IsValidProvider("sora") {
+		t.Fatal("expected unknown/retired providers to be invalid")
 	}
 }

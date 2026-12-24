@@ -118,6 +118,7 @@ services:
   #   container_name: ai-video-inference
   #   environment:
   #     MEDIA_STORAGE_PATH: "/data"
+  #     INFERENCE_API_TOKEN: "${INFERENCE_API_TOKEN:-}"
   #   ports:
   #     - "8000:8000"
   #   volumes:

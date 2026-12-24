@@ -202,3 +202,97 @@ func isBusyGroup(err error) bool {
 
 // MediaGroupName is the consumer-group name used by media-worker instances.
 const MediaGroupName = "media-workers"
+
+// VideoJobsStream is the durable Redis STREAM holding generation job payloads
+// (Phase 3: replaces fire-and-forget LIST BRPOP with XREADGROUP/XACK).
+const (
+	VideoJobsStream  = "video_jobs_stream"
+	VideoGroupName   = "video-workers"
+	JobCancelChannel = "job_cancel"
+)
+
+// EnqueueVideoStream appends a serialized generation job to video_jobs_stream.
+func (r *Redis) EnqueueVideoStream(ctx context.Context, payload string) (string, error) {
+	return r.Client.XAdd(ctx, &redis.XAddArgs{
+		Stream: VideoJobsStream,
+		Values: map[string]any{"payload": payload},
+	}).Result()
+}
+
+// ReadVideoStream reads up to count new entries from video_jobs_stream as a
+// consumer-group member, creating the group if missing.
+func (r *Redis) ReadVideoStream(ctx context.Context, group, consumer string, count int64, block time.Duration) ([]redis.XStream, error) {
+	if err := r.ensureStreamGroup(ctx, VideoJobsStream, group); err != nil {
+		return nil, err
+	}
+	streams, err := r.Client.XReadGroup(ctx, &redis.XReadGroupArgs{
+		Group:    group,
+		Consumer: consumer,
+		Streams:  []string{VideoJobsStream, ">"},
+		Count:    count,
+		Block:    block,
+	}).Result()
+	if err == redis.Nil {
+		return nil, nil
+	}
+	return streams, err
+}
+
+// AckVideoStream acknowledges a processed video_jobs_stream entry.
+func (r *Redis) AckVideoStream(ctx context.Context, entryID string) error {
+	return r.Client.XAck(ctx, VideoJobsStream, VideoGroupName, entryID).Err()
+}
+
+// ClaimStaleVideoJobs reclaims pending entries idle longer than minIdle so a
+// restarted worker can recover jobs orphaned by a crashed consumer.
+func (r *Redis) ClaimStaleVideoJobs(ctx context.Context, group, consumer string, minIdle time.Duration, count int64) ([]redis.XMessage, error) {
+	if err := r.ensureStreamGroup(ctx, VideoJobsStream, group); err != nil {
+		return nil, err
+	}
+	msgs, _, err := r.Client.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+		Stream:   VideoJobsStream,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  minIdle,
+		Start:    "0-0",
+		Count:    count,
+	}).Result()
+	if err == redis.Nil {
+		return nil, nil
+	}
+	return msgs, err
+}
+
+// StreamPendingCount returns the number of unacknowledged entries in a consumer group.
+func (r *Redis) StreamPendingCount(ctx context.Context, stream, group string) (int64, error) {
+	if err := r.ensureStreamGroup(ctx, stream, group); err != nil {
+		return 0, err
+	}
+	p, err := r.Client.XPending(ctx, stream, group).Result()
+	if err != nil {
+		return 0, err
+	}
+	return p.Count, nil
+}
+
+// PublishJobCancel broadcasts a cancellation request for an in-flight job.
+func (r *Redis) PublishJobCancel(ctx context.Context, jobID string) error {
+	return r.Client.Publish(ctx, JobCancelChannel, jobID).Err()
+}
+
+// SubscribeJobCancel subscribes to in-flight job cancellation notifications.
+func (r *Redis) SubscribeJobCancel(ctx context.Context) (*redis.PubSub, error) {
+	sub := r.Client.Subscribe(ctx, JobCancelChannel)
+	if _, err := sub.Receive(ctx); err != nil {
+		return nil, err
+	}
+	return sub, nil
+}
+
+func (r *Redis) ensureStreamGroup(ctx context.Context, stream, group string) error {
+	cmd := r.Client.XGroupCreateMkStream(ctx, stream, group, "0")
+	if err := cmd.Err(); err != nil && !isBusyGroup(err) {
+		return fmt.Errorf("create consumer group %s on %s: %w", group, stream, err)
+	}
+	return nil
+}

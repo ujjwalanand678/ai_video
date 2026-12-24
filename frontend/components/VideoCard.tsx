@@ -14,7 +14,7 @@ export function VideoCard({ video, onSelect }: VideoCardProps) {
   return (
     <article className="nexa-card nexa-card-hover flex h-full flex-col overflow-hidden">
       <div
-        className={`relative aspect-video bg-black ${videoUrl && onSelect ? "cursor-pointer" : ""}`}
+        className={`group relative aspect-video bg-black ${videoUrl && onSelect ? "cursor-pointer" : ""}`}
         onClick={() => videoUrl && onSelect?.(video)}
         role={videoUrl && onSelect ? "button" : undefined}
         tabIndex={videoUrl && onSelect ? 0 : undefined}
@@ -53,8 +53,8 @@ export function VideoCard({ video, onSelect }: VideoCardProps) {
         )}
 
         {videoUrl && onSelect && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 transition hover:bg-black/30">
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-base text-white opacity-80 backdrop-blur-sm">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/30 group-hover:opacity-100 hover:bg-black/30 hover:opacity-100">
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-base text-white ring-1 ring-white/25 backdrop-blur-sm">
               ▶
             </span>
           </div>
@@ -62,10 +62,14 @@ export function VideoCard({ video, onSelect }: VideoCardProps) {
 
         <div className="absolute left-2 top-2 flex items-center gap-1.5">
           {formatDurationSeconds(video.duration) && (
-            <span className="nexa-badge nexa-badge-cyan">{formatDurationSeconds(video.duration)}</span>
+            <span className="inline-flex items-center rounded-full border border-cyan-300/35 bg-black/70 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200 backdrop-blur-sm">
+              {formatDurationSeconds(video.duration)}
+            </span>
           )}
           {video.aspect_ratio && (
-            <span className="nexa-badge nexa-badge-slate">{video.aspect_ratio}</span>
+            <span className="inline-flex items-center rounded-full border border-white/20 bg-black/70 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200 backdrop-blur-sm">
+              {video.aspect_ratio}
+            </span>
           )}
         </div>
       </div>

@@ -1,6 +1,14 @@
 import { apiFetch } from "./api";
 
-export type ProviderKeyID = "gemini" | "json2video" | "fal_ai" | "pollinations" | "huggingface";
+export type ProviderKeyID =
+  | "gemini"
+  | "json2video"
+  | "fal_ai"
+  | "pollinations"
+  | "huggingface"
+  | "runway"
+  | "luma"
+  | "replicate";
 
 export interface ProviderKeyStatus {
   provider: ProviderKeyID;
@@ -66,6 +74,33 @@ export const PROVIDER_KEY_META: ProviderKeyMeta[] = [
     docsLabel: "Hugging Face Tokens",
     note: "Free account token with Inference API permission (generates AI image + camera motion).",
   },
+  {
+    id: "runway",
+    name: "Runway (Paid API — gated)",
+    models: "Runway Gen-4.5",
+    placeholder: "key_...",
+    docsUrl: "https://docs.dev.runwayml.com",
+    docsLabel: "Runway Developer Portal",
+    note: "Stored encrypted for future ALLOW_PAID opt-in. Blocked in FREE_ONLY mode.",
+  },
+  {
+    id: "luma",
+    name: "Luma AI (Paid API — gated)",
+    models: "Luma Ray",
+    placeholder: "luma-...",
+    docsUrl: "https://docs.lumalabs.ai",
+    docsLabel: "Luma API Docs",
+    note: "Stored encrypted for future ALLOW_PAID opt-in. Blocked in FREE_ONLY mode.",
+  },
+  {
+    id: "replicate",
+    name: "Replicate (Paid API — gated)",
+    models: "Replicate (Wan / LTX)",
+    placeholder: "r8_...",
+    docsUrl: "https://replicate.com/account/api-tokens",
+    docsLabel: "Replicate Tokens",
+    note: "Stored encrypted for future ALLOW_PAID opt-in. Blocked in FREE_ONLY mode.",
+  },
 ];
 
 export async function fetchProviderKeys(token: string): Promise<ProviderKeyStatus[]> {
@@ -101,5 +136,8 @@ export function modelIdToProviderKey(modelId: string): ProviderKeyID | null {
   if (modelId.startsWith("fal-ai/")) return "fal_ai";
   if (modelId.startsWith("pollinations/")) return "pollinations";
   if (modelId.startsWith("huggingface/")) return "huggingface";
+  if (modelId.startsWith("runway/")) return "runway";
+  if (modelId.startsWith("luma/")) return "luma";
+  if (modelId.startsWith("replicate/")) return "replicate";
   return null;
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/ujjwalanand678/ai_video/backend/internal/adapters"
 	"github.com/ujjwalanand678/ai_video/backend/internal/auth"
 	"github.com/ujjwalanand678/ai_video/backend/internal/database"
 	"github.com/ujjwalanand678/ai_video/backend/internal/handlers"
@@ -46,6 +47,7 @@ type Dependencies struct {
 	StorageConfig       services.StorageConfig
 	BillingConfig       services.BillingConfig
 	ProviderKeyDefaults map[string]string
+	Registry            *adapters.Registry
 }
 
 // New builds the Gin engine with all registered routes and middleware.
@@ -68,8 +70,9 @@ func New(deps Dependencies) *gin.Engine {
 			c.Writer.Header().Set("Vary", "Origin")
 			c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With, Range")
+		c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, PATCH, DELETE")
 
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -110,6 +113,8 @@ func New(deps Dependencies) *gin.Engine {
 	)
 	var bwh *handlers.BillingWebhookHandler
 	var pkh *handlers.ProviderKeyHandler
+	var orchH *handlers.OrchestratorHandler
+	var projH *handlers.ProjectHandler
 
 	var webhookH gin.HandlerFunc = handlers.GenerateWebhookHandler
 
@@ -130,12 +135,18 @@ func New(deps Dependencies) *gin.Engine {
 		storage := services.NewStorageService(deps.StorageConfig).WithElementLocks(deps.DB.Pool)
 		billing := services.NewBillingService(deps.BillingConfig, deps.DB.Pool)
 		payments := services.NewPaymentService(deps.DB.Pool)
-		rh := handlers.NewRealHandler(repo, credits, jobSvc, storage, billing)
+		rh := handlers.NewRealHandler(repo, credits, jobSvc, storage, billing).WithRedis(deps.Redis)
 		bwh = handlers.NewBillingWebhookHandler(payments, deps.BillingConfig.StripeWebhook, deps.BillingConfig.RazorpayWebhook)
+		var pkSvc *services.ProviderKeyService
 		if deps.WebhookSecret != "" {
-			if pkSvc, err := services.NewProviderKeyService(deps.DB.Pool, deps.WebhookSecret, deps.ProviderKeyDefaults); err == nil {
-				pkh = handlers.NewProviderKeyHandler(pkSvc)
+			if svc, err := services.NewProviderKeyService(deps.DB.Pool, deps.WebhookSecret, deps.ProviderKeyDefaults); err == nil {
+				pkSvc = svc
+				pkh = handlers.NewProviderKeyHandler(svc)
 			}
+		}
+		if deps.Registry != nil {
+			orchH = handlers.NewOrchestratorHandler(deps.DB, deps.Registry, pkSvc, deps.Redis)
+			projH = handlers.NewProjectHandler(deps.DB, deps.MediaStoragePath, deps.Registry, pkSvc)
 		}
 
 		if deps.Redis != nil && deps.WebhookSecret != "" {
@@ -183,6 +194,39 @@ func New(deps Dependencies) *gin.Engine {
 			user.PUT("/provider-keys/:provider", pkh.Upsert)
 			user.DELETE("/provider-keys/:provider", pkh.Delete)
 		}
+		if orchH != nil {
+			user.GET("/preferences", orchH.GetPreferences)
+			user.PUT("/preferences", orchH.UpdatePreferences)
+			user.GET("/provider-usage", orchH.ProviderUsage)
+		}
+	}
+
+	// --- Orchestrator & capability registry (JWT) ---
+	if orchH != nil {
+		orch := api.Group("/orchestrator", authMiddleware)
+		{
+			orch.GET("/models", orchH.ListModels)
+			orch.GET("/status", orchH.Status)
+		}
+		api.GET("/generations/:generation_id/history", authMiddleware, orchH.GenerationHistory)
+	}
+
+	// --- Projects, cross-model continuation, trim & merge (JWT) ---
+	if projH != nil {
+		projects := api.Group("/projects", authMiddleware)
+		{
+			projects.GET("", projH.ListProjects)
+			projects.POST("", projH.CreateProject)
+			projects.GET("/:id", projH.GetProject)
+			projects.PATCH("/:id", projH.UpdateProject)
+			projects.DELETE("/:id", projH.DeleteProject)
+			projects.POST("/:id/segments", projH.AddProjectSegment)
+			projects.PUT("/:id/segments/reorder", projH.ReorderProjectSegments)
+			projects.DELETE("/:id/segments/:segment_id", projH.DeleteProjectSegment)
+			projects.POST("/:id/merge", projH.MergeClips)
+		}
+		api.POST("/videos/:id/trim", authMiddleware, projH.TrimVideo)
+		api.POST("/videos/:id/extend", authMiddleware, projH.ExtendVideo)
 	}
 
 	// --- Credit packages (JWT) ---
@@ -231,8 +275,13 @@ func New(deps Dependencies) *gin.Engine {
 	// --- Admin (JWT + admin role) ---
 	admin := api.Group("/admin", authMiddleware, middleware.MockAdminOnly())
 	{
-		admin.GET("/metrics", handlers.AdminMetricsHandler)
-		admin.GET("/queues", handlers.AdminQueuesHandler)
+		if orchH != nil {
+			admin.GET("/metrics", orchH.Status)
+			admin.GET("/queues", orchH.Status)
+		} else {
+			admin.GET("/metrics", handlers.AdminMetricsHandler)
+			admin.GET("/queues", handlers.AdminQueuesHandler)
+		}
 	}
 
 	r.GET("/debug/mode", func(c *gin.Context) {

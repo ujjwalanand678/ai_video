@@ -20,8 +20,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /app/watchdog ./cmd/watchdog/main.go
 # --- Final Production Stage ---
 FROM alpine:3.19
 
-# Install FFmpeg and CA certificates
-RUN apk add --no-cache ffmpeg ca-certificates
+# Install FFmpeg, DejaVu fonts (used by local FFmpeg fallback text rendering), and CA certificates
+RUN apk add --no-cache ffmpeg font-dejavu ca-certificates
 
 WORKDIR /app
 

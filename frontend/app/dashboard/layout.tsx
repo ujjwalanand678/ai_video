@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { WorkspaceContext } from "@/components/WorkspaceContext";
-import { ALL_VIDEO_MODELS } from "@/lib/models";
+import { fetchOrchestratorModels } from "@/lib/orchestrator";
 import { clearToken, fetchProfile, getStoredToken, UserProfile } from "@/lib/auth";
 import { listVideos } from "@/lib/video";
 
@@ -33,6 +33,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [token, setToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [videosCount, setVideosCount] = useState(0);
+  const [availableModelsCount, setAvailableModelsCount] = useState<number | null>(null);
+  const [totalModelsCount, setTotalModelsCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
   const logout = useCallback(() => {
@@ -87,6 +89,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       .then((lib) => {
         if (cancelled) return;
         setVideosCount(lib.pagination?.total ?? lib.data.length);
+      })
+      .catch(() => undefined);
+
+    fetchOrchestratorModels(stored)
+      .then((res) => {
+        if (cancelled) return;
+        setTotalModelsCount(res.models.length);
+        setAvailableModelsCount(
+          res.models.filter((m) => m.availability.status === "available").length
+        );
       })
       .catch(() => undefined);
 
@@ -166,8 +178,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <p className="text-[.68rem] font-semibold uppercase tracking-wider text-slate-500">
                   Models
                 </p>
-                <p className="mt-1 text-2xl font-bold text-white">{ALL_VIDEO_MODELS.length}</p>
-                <p className="mt-1 text-[.68rem] text-slate-400">available AI models</p>
+                <p className="mt-1 text-2xl font-bold text-white">
+                  {availableModelsCount ?? "—"}
+                </p>
+                <p className="mt-1 text-[.68rem] text-slate-400">
+                  available now{totalModelsCount !== null ? ` · ${totalModelsCount} total` : ""}
+                </p>
                 <p className="mt-2.5 text-[.68rem] text-slate-500">Browse all AI models →</p>
               </Link>
               <button

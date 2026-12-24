@@ -18,7 +18,10 @@ import (
 )
 
 // SupportedBYOKProviders lists the provider IDs configurable in Settings.
-var SupportedBYOKProviders = []string{"gemini", "json2video", "fal_ai", "pollinations", "huggingface"}
+var SupportedBYOKProviders = []string{
+	"gemini", "json2video", "fal_ai", "pollinations", "huggingface",
+	"runway", "luma", "replicate",
+}
 
 var supportedProviderSet = map[string]bool{
 	"gemini":       true,
@@ -26,6 +29,9 @@ var supportedProviderSet = map[string]bool{
 	"fal_ai":       true,
 	"pollinations": true,
 	"huggingface":  true,
+	"runway":       true,
+	"luma":         true,
+	"replicate":    true,
 }
 
 // ErrUnsupportedProvider is returned for unrecognized provider names.

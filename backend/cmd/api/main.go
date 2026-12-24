@@ -17,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/ujjwalanand678/ai_video/backend/internal/adapters"
 	"github.com/ujjwalanand678/ai_video/backend/internal/auth"
 	"github.com/ujjwalanand678/ai_video/backend/internal/config"
 	"github.com/ujjwalanand678/ai_video/backend/internal/database"
@@ -73,6 +74,10 @@ func main() {
 		log.Println("[api] warning: JWT keys not configured; auth endpoints in mock mode")
 	}
 
+	// --- Standardized adapter registry (FREE_ONLY by default) --------------
+	registry := adapters.NewRegistry(adapters.RegistryConfigFromConfig(cfg))
+	log.Printf("[api] orchestrator registry initialized (AI_BILLING_MODE=%s, %d models)", registry.BillingMode(), len(registry.All()))
+
 	// --- Gin engine --------------------------------------------------------
 	gin.SetMode(gin.ReleaseMode)
 	handler := router.New(router.Dependencies{
@@ -84,6 +89,7 @@ func main() {
 		AllowedOrigins:   cfg.AllowedOrigins,
 		WebSocketHub:     wsHub,
 		MediaStoragePath: cfg.MediaStoragePath,
+		Registry:         registry,
 		StorageConfig: services.StorageConfig{
 			Driver:        cfg.StorageDriver,
 			LocalPath:     cfg.StorageLocalPath,
@@ -106,6 +112,9 @@ func main() {
 			"fal_ai":       cfg.FalKey,
 			"pollinations": cfg.PollinationsAPIKey,
 			"huggingface":  os.Getenv("HUGGINGFACE_TOKEN"),
+			"runway":       os.Getenv("RUNWAY_API_KEY"),
+			"luma":         os.Getenv("LUMA_API_KEY"),
+			"replicate":    os.Getenv("REPLICATE_API_TOKEN"),
 		},
 	})
 

@@ -2,12 +2,17 @@ import { ApiError, apiFetch, resolveApiUrl } from "./api";
 
 export interface VideoJob {
   job_id: string;
+  generation_id?: string;
   type: string;
   status: string;
   progress: number;
   credits_cost: number;
   prompt?: string;
   error_message?: string;
+  provider_id?: string;
+  model_id?: string;
+  retry_count?: number;
+  actual_cost_usd?: number;
   created_at?: string;
   updated_at?: string;
 }
@@ -43,10 +48,16 @@ export interface VideoListResponse {
 
 export interface GenerateRequest {
   prompt: string;
+  negative_prompt?: string;
   type?: string;
   model?: string;
   duration_sec?: number;
   aspect_ratio?: string;
+  resolution?: string;
+  auto_switch?: boolean;
+  project_id?: string;
+  media_url?: string;
+  source_video_url?: string;
   webhook_url?: string;
   settings?: Record<string, unknown>;
 }
@@ -56,7 +67,7 @@ interface UploadURLResponse {
   key: string;
 }
 
-export async function uploadImage(token: string, file: File): Promise<string> {
+export async function uploadMedia(token: string, file: File): Promise<string> {
   const upload = await apiFetch<UploadURLResponse>("/media/upload-url", {
     method: "POST",
     body: JSON.stringify({ file_name: file.name, content_type: file.type }),
@@ -85,7 +96,7 @@ export async function uploadImage(token: string, file: File): Promise<string> {
   if (!response.ok) {
     const errBody = await response.json().catch(() => ({} as { error?: string; message?: string }));
     throw new ApiError(
-      errBody.error || errBody.message || `Image upload failed (HTTP ${response.status}).`,
+      errBody.error || errBody.message || `Media upload failed (HTTP ${response.status}).`,
       response.status
     );
   }
@@ -93,29 +104,52 @@ export async function uploadImage(token: string, file: File): Promise<string> {
   return `/uploads/${upload.key}`;
 }
 
+export async function uploadImage(token: string, file: File): Promise<string> {
+  return uploadMedia(token, file);
+}
+
 export async function generateVideo(
   token: string,
   prompt: string,
-  type: "text_to_video" | "image_to_video" = "text_to_video",
+  type: "text_to_video" | "image_to_video" | "video_to_video" = "text_to_video",
   mediaUrl?: string,
   durationSec = 5,
   aspectRatio = "16:9",
-  model?: string
+  model?: string,
+  options?: {
+    resolution?: string;
+    autoSwitch?: boolean;
+    sourceVideoUrl?: string;
+    projectId?: string;
+    negativePrompt?: string;
+    idempotencyKey?: string;
+  }
 ): Promise<GenerateVideoResponse> {
   const body: GenerateRequest = {
     prompt,
     type,
     duration_sec: durationSec,
     aspect_ratio: aspectRatio,
+    ...(options?.resolution ? { resolution: options.resolution } : {}),
+    ...(typeof options?.autoSwitch === "boolean" ? { auto_switch: options.autoSwitch } : {}),
+    ...(options?.projectId ? { project_id: options.projectId } : {}),
+    ...(options?.negativePrompt ? { negative_prompt: options.negativePrompt } : {}),
     ...(model ? { model } : {}),
     ...(mediaUrl ? { media_url: mediaUrl } : {}),
+    ...(options?.sourceVideoUrl ? { source_video_url: options.sourceVideoUrl } : {}),
     settings: {
       ...(mediaUrl ? { media_url: mediaUrl } : {}),
+      ...(options?.sourceVideoUrl ? { source_video_url: options.sourceVideoUrl } : {}),
+      ...(options?.resolution ? { resolution: options.resolution } : {}),
+      ...(typeof options?.autoSwitch === "boolean" ? { auto_switch: options.autoSwitch } : {}),
+      ...(options?.projectId ? { project_id: options.projectId } : {}),
+      ...(options?.negativePrompt ? { negative_prompt: options.negativePrompt } : {}),
       ...(model ? { model } : {}),
     },
   };
   return apiFetch<GenerateVideoResponse>("/video/generate", {
     method: "POST",
+    ...(options?.idempotencyKey ? { headers: { "X-Idempotency-Key": options.idempotencyKey } } : {}),
     body: JSON.stringify(body),
   }, token);
 }
@@ -125,6 +159,17 @@ export async function getJobStatus(
   jobId: string
 ): Promise<VideoJob> {
   return apiFetch<VideoJob>(`/jobs/${jobId}`, {}, token);
+}
+
+export async function cancelJob(
+  token: string,
+  jobId: string
+): Promise<{ job_id: string; status: string; message: string }> {
+  return apiFetch<{ job_id: string; status: string; message: string }>(
+    `/jobs/${encodeURIComponent(jobId)}`,
+    { method: "DELETE" },
+    token
+  );
 }
 
 export type VideoSortOption = "newest" | "oldest" | "duration";

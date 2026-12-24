@@ -29,8 +29,8 @@ func UploadFileHandler(mediaStoragePath string) gin.HandlerFunc {
 			return
 		}
 		ext := strings.ToLower(filepath.Ext(key))
-		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "only JPEG, PNG, and WebP images are allowed"})
+		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" && ext != ".mp4" && ext != ".webm" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "only JPEG, PNG, WebP images and MP4, WebM videos are allowed"})
 			return
 		}
 		base := filepath.Join(mediaStoragePath, "uploads")
@@ -53,8 +53,8 @@ func UploadFileHandler(mediaStoragePath string) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid image upload"})
 			return
 		}
-		if !isSupportedImage(header) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file content is not a supported image"})
+		if !isSupportedMedia(ext, header) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "file content does not match a supported image or video format"})
 			return
 		}
 		out, err := os.Create(targetPath)
@@ -82,7 +82,13 @@ func UploadFileHandler(mediaStoragePath string) gin.HandlerFunc {
 	}
 }
 
-func isSupportedImage(b []byte) bool {
+func isSupportedMedia(ext string, b []byte) bool {
+	if ext == ".mp4" {
+		return len(b) >= 8 && string(b[4:8]) == "ftyp"
+	}
+	if ext == ".webm" {
+		return len(b) >= 4 && b[0] == 0x1a && b[1] == 0x45 && b[2] == 0xdf && b[3] == 0xa3
+	}
 	return (len(b) >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) ||
 		(len(b) >= 8 && string(b[:8]) == "\x89PNG\r\n\x1a\n") ||
 		(len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP")

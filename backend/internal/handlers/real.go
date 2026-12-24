@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/ujjwalanand678/ai_video/backend/internal/ctxkey"
+	"github.com/ujjwalanand678/ai_video/backend/internal/queue"
 	"github.com/ujjwalanand678/ai_video/backend/internal/services"
 	"github.com/ujjwalanand678/ai_video/backend/internal/users"
 )
@@ -25,6 +26,13 @@ type RealHandler struct {
 	jobs    *services.JobService
 	storage *services.StorageService
 	billing *services.BillingService
+	redis   *queue.Redis
+}
+
+// WithRedis enables idempotency-key protection on job submission.
+func (h *RealHandler) WithRedis(rdb *queue.Redis) *RealHandler {
+	h.redis = rdb
+	return h
 }
 
 // NewRealHandler builds the real handler set.
@@ -206,14 +214,20 @@ func (h *RealHandler) ElementLock(c *gin.Context) {
 // job, pushes it to Redis, and returns 202.
 func (h *RealHandler) Generate(c *gin.Context) {
 	var body struct {
-		Prompt      string         `json:"prompt"`
-		Type        string         `json:"type"`
-		Model       string         `json:"model"`
-		DurationSec int            `json:"duration_sec"`
-		AspectRatio string         `json:"aspect_ratio"`
-		WebhookURL  string         `json:"webhook_url"`
-		MediaURL    string         `json:"media_url"`
-		Settings    map[string]any `json:"settings"`
+		Prompt            string         `json:"prompt"`
+		NegativePrompt    string         `json:"negative_prompt"`
+		Type              string         `json:"type"`
+		Model             string         `json:"model"`
+		DurationSec       int            `json:"duration_sec"`
+		AspectRatio       string         `json:"aspect_ratio"`
+		Resolution        string         `json:"resolution"`
+		AutoSwitch        *bool          `json:"auto_switch"`
+		AllowPaidOverride bool           `json:"allow_paid_override"`
+		ProjectID         string         `json:"project_id"`
+		WebhookURL        string         `json:"webhook_url"`
+		MediaURL          string         `json:"media_url"`
+		SourceVideoURL    string         `json:"source_video_url"`
+		Settings          map[string]any `json:"settings"`
 	}
 
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -250,18 +264,40 @@ func (h *RealHandler) Generate(c *gin.Context) {
 		"aspect_ratio": body.AspectRatio,
 	}
 
-	// Image-to-video requires a source image.
-	if jobType == "image_to_video" {
-		if body.MediaURL == "" {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error": "media_url is required for image_to_video",
-			})
-			return
-		}
+	// Image-to-video requires a source image; video-to-video requires a source video.
+	if jobType == "image_to_video" && body.MediaURL == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "media_url is required for image_to_video",
+		})
+		return
+	}
+	if jobType == "video_to_video" && body.SourceVideoURL == "" && body.MediaURL == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "source_video_url is required for video_to_video",
+		})
+		return
 	}
 
 	if body.Model != "" {
 		settings["model"] = body.Model
+	}
+	if body.Resolution != "" {
+		if body.Resolution != "480p" && body.Resolution != "720p" && body.Resolution != "1080p" {
+			body.Resolution = "720p"
+		}
+		settings["resolution"] = body.Resolution
+	}
+	if body.AutoSwitch != nil {
+		settings["auto_switch"] = *body.AutoSwitch
+	}
+	if body.AllowPaidOverride {
+		settings["allow_paid_override"] = true
+	}
+	if strings.TrimSpace(body.NegativePrompt) != "" {
+		settings["negative_prompt"] = strings.TrimSpace(body.NegativePrompt)
+	}
+	if strings.TrimSpace(body.ProjectID) != "" {
+		settings["project_id"] = strings.TrimSpace(body.ProjectID)
 	}
 
 	if body.WebhookURL != "" {
@@ -277,6 +313,19 @@ func (h *RealHandler) Generate(c *gin.Context) {
 		}
 
 		settings["media_url"] = body.MediaURL
+	}
+
+	if body.SourceVideoURL != "" {
+		if !strings.HasPrefix(body.SourceVideoURL, "/uploads/") {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "source_video_url must reference an uploaded file",
+			})
+			return
+		}
+		settings["source_video_url"] = body.SourceVideoURL
+		if body.MediaURL == "" {
+			settings["media_url"] = body.SourceVideoURL
+		}
 	}
 
 	if len(body.Settings) > 0 {
@@ -304,6 +353,18 @@ func (h *RealHandler) Generate(c *gin.Context) {
 
 	uid := userID(c)
 	ctx := c.Request.Context()
+
+	// Prevent accidental duplicate submissions when the client sends X-Idempotency-Key.
+	if h.redis != nil {
+		if idemKey := strings.TrimSpace(c.GetHeader("X-Idempotency-Key")); idemKey != "" {
+			redisKey := "idem:gen:" + uid + ":" + idemKey
+			ok, sErr := h.redis.Client.SetNX(ctx, redisKey, "1", 60*time.Second).Result()
+			if sErr == nil && !ok {
+				c.JSON(http.StatusConflict, gin.H{"error": "duplicate generation request ignored (idempotency key already used)"})
+				return
+			}
+		}
+	}
 
 	optimizer := services.NewPromptOptimizer()
 	optimizedPrompt := optimizer.Optimize(body.Prompt)

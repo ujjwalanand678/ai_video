@@ -63,6 +63,15 @@ type Config struct {
 	GeminiBaseURL  string
 	GeminiVeoModel string
 
+	// AIBillingMode enforces global billing rules ("FREE_ONLY" or "ALLOW_PAID").
+	// Defaults to FREE_ONLY to guarantee zero accidental paid API calls.
+	AIBillingMode string
+
+	// InferenceBaseURL configures an optional remote GPU inference server
+	// hosting open-source video models (Wan 2.2 TI2V-5B, LTX-Video, SkyReels V3).
+	InferenceBaseURL  string
+	InferenceAPIToken string
+
 	// JSON2VideoAPIKey configures the JSON2Video REST API v2 provider.
 	JSON2VideoAPIKey string
 
@@ -117,6 +126,9 @@ func Load() *Config {
 		GeminiAPIKey:       getEnv("GEMINI_API_KEY", ""),
 		GeminiBaseURL:      getEnv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"),
 		GeminiVeoModel:     getEnv("GEMINI_VEO_MODEL", "gemini-omni-1.2-flash"),
+		AIBillingMode:      strings.ToUpper(getEnv("AI_BILLING_MODE", "FREE_ONLY")),
+		InferenceBaseURL:   strings.TrimRight(getEnv("INFERENCE_BASE_URL", ""), "/"),
+		InferenceAPIToken:  strings.TrimSpace(getEnv("INFERENCE_API_TOKEN", "")),
 		JSON2VideoAPIKey:   getEnv("JSON2VIDEO_API_KEY", ""),
 
 		WatchdogIntervalSeconds: getEnvInt("WATCHDOG_INTERVAL_SECONDS", 30),

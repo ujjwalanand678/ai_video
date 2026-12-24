@@ -5,24 +5,54 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/ujjwalanand678/ai_video/backend/internal/adapters"
 	"github.com/ujjwalanand678/ai_video/backend/internal/config"
 	"github.com/ujjwalanand678/ai_video/backend/internal/database"
-	"github.com/ujjwalanand678/ai_video/backend/internal/providers"
+	"github.com/ujjwalanand678/ai_video/backend/internal/orchestrator"
 	"github.com/ujjwalanand678/ai_video/backend/internal/queue"
 	"github.com/ujjwalanand678/ai_video/backend/internal/services"
 	"github.com/ujjwalanand678/ai_video/backend/internal/worker"
 )
 
-const blockDur = 10 * time.Second
+const blockDur = 5 * time.Second
+
+type activeJobCancels struct {
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+}
+
+func (a *activeJobCancels) register(jobID string, cancel context.CancelFunc) {
+	a.mu.Lock()
+	a.cancels[jobID] = cancel
+	a.mu.Unlock()
+}
+
+func (a *activeJobCancels) remove(jobID string) {
+	a.mu.Lock()
+	delete(a.cancels, jobID)
+	a.mu.Unlock()
+}
+
+func (a *activeJobCancels) cancel(jobID string) {
+	a.mu.Lock()
+	fn, ok := a.cancels[jobID]
+	a.mu.Unlock()
+	if ok {
+		log.Printf("[worker] received cancel signal for active job %s", jobID)
+		fn()
+	}
+}
 
 type videoJob struct {
 	JobID    string `json:"job_id"`
@@ -31,9 +61,15 @@ type videoJob struct {
 	Prompt   string `json:"prompt"`
 	MediaURL string `json:"media_url"`
 	Settings struct {
-		DurationSec int    `json:"duration_sec"`
-		AspectRatio string `json:"aspect_ratio"`
-		Model       string `json:"model"`
+		DurationSec       int    `json:"duration_sec"`
+		AspectRatio       string `json:"aspect_ratio"`
+		Resolution        string `json:"resolution"`
+		Model             string `json:"model"`
+		AutoSwitch        *bool  `json:"auto_switch"`
+		AllowPaidOverride bool   `json:"allow_paid_override"`
+		NegativePrompt    string `json:"negative_prompt"`
+		SourceVideoURL    string `json:"source_video_url"`
+		ProjectID         string `json:"project_id"`
 	} `json:"settings"`
 }
 
@@ -61,6 +97,9 @@ func main() {
 			"fal_ai":       cfg.FalKey,
 			"pollinations": cfg.PollinationsAPIKey,
 			"huggingface":  os.Getenv("HUGGINGFACE_TOKEN"),
+			"runway":       os.Getenv("RUNWAY_API_KEY"),
+			"luma":         os.Getenv("LUMA_API_KEY"),
+			"replicate":    os.Getenv("REPLICATE_API_TOKEN"),
 		}); pkErr == nil {
 			pkSvc = svc
 		} else {
@@ -68,8 +107,73 @@ func main() {
 		}
 	}
 
-	log.Println("[worker] consumer started (self-hosted inference routing)")
+	registry := adapters.NewRegistry(adapters.RegistryConfigFromConfig(cfg))
+	engine := orchestrator.New(registry)
+	consumerName, _ := os.Hostname()
+	if consumerName == "" {
+		consumerName = "worker-1"
+	}
 
+	// Listen for real-time job cancellation signals via Redis Pub/Sub.
+	active := &activeJobCancels{cancels: map[string]context.CancelFunc{}}
+	go func() {
+		sub, sErr := rdb.SubscribeJobCancel(ctx)
+		if sErr != nil {
+			log.Printf("[worker] warning: cancel subscription failed: %v", sErr)
+			return
+		}
+		defer sub.Close()
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				active.cancel(strings.TrimSpace(msg.Payload))
+			}
+		}
+	}()
+
+	log.Printf("[worker] consumer started (stream=%s group=%s consumer=%s AI_BILLING_MODE=%s, %d adapters)",
+		queue.VideoJobsStream, queue.VideoGroupName, consumerName, registry.BillingMode(), len(registry.All()))
+
+	handlePayload := func(payload string) {
+		var job videoJob
+		if err := json.Unmarshal([]byte(payload), &job); err != nil {
+			log.Printf("[worker] decode job: %v", err)
+			return
+		}
+		if err := jobs.MarkProcessing(ctx, job.JobID); err != nil {
+			log.Printf("[worker] cannot start job %s: %v", job.JobID, err)
+			return
+		}
+		jobCtx, jobCancel := context.WithCancel(ctx)
+		active.register(job.JobID, jobCancel)
+		defer func() {
+			active.remove(job.JobID)
+			jobCancel()
+		}()
+
+		publishJobEvent(ctx, rdb, "job.started", job.JobID, 0, "", "")
+		if err := process(jobCtx, &job, cfg, db, rdb, pkSvc, engine); err != nil {
+			if errors.Is(err, context.Canceled) {
+				log.Printf("[worker] job %s cancelled mid-flight", job.JobID)
+				publishJobEvent(ctx, rdb, "job.failed", job.JobID, 0, "", "cancelled by user")
+				return
+			}
+			log.Printf("[worker] job %s failed: %v", job.JobID, err)
+			if dbErr := jobs.MarkFailed(ctx, job.JobID, err.Error()); dbErr != nil {
+				log.Printf("[worker] persist failure: %v", dbErr)
+			}
+			publishJobEvent(ctx, rdb, "job.failed", job.JobID, 0, "", err.Error())
+		}
+	}
+
+	// Periodically reclaim stale pending entries orphaned by crashed workers.
+	lastClaim := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -77,30 +181,40 @@ func main() {
 			return
 		default:
 		}
-		payload, err := rdb.PopVideoJob(ctx, blockDur)
+		if time.Since(lastClaim) >= 30*time.Second {
+			lastClaim = time.Now()
+			if claimed, cErr := rdb.ClaimStaleVideoJobs(ctx, queue.VideoGroupName, consumerName, 5*time.Minute, 2); cErr == nil && len(claimed) > 0 {
+				for _, msg := range claimed {
+					raw, _ := msg.Values["payload"].(string)
+					if raw != "" {
+						log.Printf("[worker] reclaimed stale stream entry %s", msg.ID)
+						handlePayload(raw)
+					}
+					if ackErr := rdb.AckVideoStream(ctx, msg.ID); ackErr != nil {
+						log.Printf("[worker] xack reclaimed %s: %v", msg.ID, ackErr)
+					}
+				}
+			}
+		}
+		streams, err := rdb.ReadVideoStream(ctx, queue.VideoGroupName, consumerName, 1, blockDur)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("[worker] pop: %v", err)
+			log.Printf("[worker] stream read: %v", err)
+			time.Sleep(time.Second)
 			continue
 		}
-		var job videoJob
-		if err := json.Unmarshal([]byte(payload), &job); err != nil {
-			log.Printf("[worker] decode job: %v", err)
-			continue
-		}
-		if err := jobs.MarkProcessing(ctx, job.JobID); err != nil {
-			log.Printf("[worker] cannot start job %s: %v", job.JobID, err)
-			continue
-		}
-		publishJobEvent(ctx, rdb, "job.started", job.JobID, 0, "", "")
-		if err := process(ctx, &job, cfg, rdb, pkSvc); err != nil {
-			log.Printf("[worker] job %s failed: %v", job.JobID, err)
-			if dbErr := jobs.MarkFailed(ctx, job.JobID, err.Error()); dbErr != nil {
-				log.Printf("[worker] persist failure: %v", dbErr)
+		for _, stream := range streams {
+			for _, msg := range stream.Messages {
+				raw, _ := msg.Values["payload"].(string)
+				if raw != "" {
+					handlePayload(raw)
+				}
+				if ackErr := rdb.AckVideoStream(ctx, msg.ID); ackErr != nil {
+					log.Printf("[worker] xack %s: %v", msg.ID, ackErr)
+				}
 			}
-			publishJobEvent(ctx, rdb, "job.failed", job.JobID, 0, "", err.Error())
 		}
 	}
 }
@@ -124,52 +238,68 @@ func publishJobEvent(ctx context.Context, rdb *queue.Redis, evType, jobID string
 	}
 }
 
-func resolveModelRoute(cfg *config.Config, job *videoJob) (provider, model, endpoint string, generateAudio bool, err error) {
-	switch strings.TrimSpace(job.Settings.Model) {
-	case "local-ffmpeg/zoompan-v1":
-		return "local-ffmpeg", "zoompan-v1", "", false, nil
-	case "gemini/veo-flow":
-		return "gemini", cfg.GeminiVeoModel, "", true, nil
-	case "json2video/flux-movie":
-		return "json2video", "flux-schnell", "", false, nil
-	case "pollinations/wan":
-		return "pollinations", "wan", "https://gen.pollinations.ai/v1/images/generations", false, nil
-	case "huggingface/flux-ffmpeg":
-		return "huggingface", "black-forest-labs/FLUX.1-schnell", "", false, nil
-	case "fal-ai/ltx-video":
-		return "fal_ai", "fal-ai/ltx-video", "", false, nil
-	case "self-hosted/skyreels-v3":
-		return "self-hosted", "skyreels-v3", "http://inference:8000/v1/skyreels/generate", false, nil
-	case "fal-ai/kling-video/v3/standard":
-		m := "fal-ai/kling-video/v3/standard/text-to-video"
-		if job.Type == "image_to_video" {
-			m = "fal-ai/kling-video/v3/standard/image-to-video"
-		}
-		return "fal_ai", m, "", true, nil
-	case "fal-ai/kling-video/v3/pro":
-		m := "fal-ai/kling-video/v3/pro/text-to-video"
-		if job.Type == "image_to_video" {
-			m = "fal-ai/kling-video/v3/pro/image-to-video"
-		}
-		return "fal_ai", m, "", true, nil
+func mapJobOperation(jobType string) adapters.Operation {
+	switch strings.TrimSpace(jobType) {
+	case "image_to_video":
+		return adapters.OpImageToVideo
+	case "video_to_video":
+		return adapters.OpVideoToVideo
+	case "video_edit":
+		return adapters.OpVideoEdit
+	default:
+		return adapters.OpTextToVideo
 	}
-
-	route, err := providers.LoadRoute(cfg.ModelConfigPath, "free_tier", job.Type)
-	if err != nil {
-		return "", "", "", false, err
-	}
-	audio := true
-	if route.GenerateAudio != nil {
-		audio = *route.GenerateAudio
-	}
-	return route.Provider, route.Model, route.Endpoint, audio, nil
 }
 
-func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.Redis, pkSvc *services.ProviderKeyService) error {
-	routeProvider, routeModel, routeEndpoint, routeAudio, err := resolveModelRoute(cfg, job)
-	if err != nil {
-		return err
+func persistExecutionAudit(ctx context.Context, db *database.DB, job *videoJob, execOut *orchestrator.ExecutionOutput) {
+	if db == nil || execOut == nil {
+		return
 	}
+	for _, a := range execOut.Attempts {
+		_, _ = db.Pool.Exec(ctx, `
+			INSERT INTO generation_attempts (generation_id, job_id, user_id, provider_id, model_id, attempt_number, status, error_class, error_message, actual_cost_usd, started_at, finished_at)
+			VALUES ($1::uuid, $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			job.JobID, job.UserID, a.ProviderID, a.ModelID, a.AttemptNumber, a.Status, string(a.ErrorClass), a.ErrorMessage, a.CostUSD, a.StartedAt, a.FinishedAt)
+
+		successInc, failInc := 0, 0
+		if a.Status == "COMPLETED" {
+			successInc = 1
+		} else {
+			failInc = 1
+		}
+		_, _ = db.Pool.Exec(ctx, `
+			INSERT INTO provider_usage (user_id, provider_id, model_id, usage_date, requests_count, success_count, failure_count, estimated_cost_usd)
+			VALUES ($1, $2, $3, CURRENT_DATE, 1, $4, $5, $6)
+			ON CONFLICT (user_id, provider_id, model_id, usage_date) DO UPDATE SET
+				requests_count = provider_usage.requests_count + 1,
+				success_count = provider_usage.success_count + EXCLUDED.success_count,
+				failure_count = provider_usage.failure_count + EXCLUDED.failure_count,
+				estimated_cost_usd = provider_usage.estimated_cost_usd + EXCLUDED.estimated_cost_usd,
+				updated_at = CURRENT_TIMESTAMP`,
+			job.UserID, a.ProviderID, a.ModelID, successInc, failInc, a.CostUSD)
+	}
+	for _, s := range execOut.Switches {
+		_, _ = db.Pool.Exec(ctx, `
+			INSERT INTO model_switches (generation_id, job_id, user_id, from_provider, from_model, to_provider, to_model, reason, error_class, automatic)
+			VALUES ($1::uuid, $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			job.JobID, job.UserID, s.FromProvider, s.FromModel, s.ToProvider, s.ToModel, s.Reason, string(s.ErrorClass), s.Automatic)
+	}
+	retries := len(execOut.Attempts) - 1
+	if retries < 0 {
+		retries = 0
+	}
+	var cost float64
+	if execOut.Result != nil {
+		cost = execOut.Result.CostUSD
+	}
+	_, _ = db.Pool.Exec(ctx, `
+		UPDATE jobs
+		SET provider_id = $2, model_id = $3, retry_count = $4, actual_cost_usd = $5, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1::uuid`,
+		job.JobID, execOut.ProviderID, execOut.SelectedID, retries, cost)
+}
+
+func process(ctx context.Context, job *videoJob, cfg *config.Config, db *database.DB, rdb *queue.Redis, pkSvc *services.ProviderKeyService, engine *orchestrator.Engine) error {
 	duration, aspect := job.Settings.DurationSec, job.Settings.AspectRatio
 	if duration <= 0 {
 		duration = 5
@@ -177,124 +307,79 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 	if aspect == "" {
 		aspect = "16:9"
 	}
-	outDir := filepath.Join(cfg.MediaStoragePath, "temp")
+	resolution := job.Settings.Resolution
+	if resolution == "" {
+		resolution = "720p"
+	}
 
-	var outPath, providerUsed string
-	if routeProvider == "local-ffmpeg" {
-		var sourceMediaPath string
-		if job.MediaURL != "" {
-			rel := strings.TrimPrefix(job.MediaURL, "/")
-			candidate := filepath.Join(cfg.MediaStoragePath, rel)
-			cleanedRoot := filepath.Clean(cfg.MediaStoragePath)
-			cleanedCandidate := filepath.Clean(candidate)
-			if !strings.HasPrefix(cleanedCandidate+string(os.PathSeparator), cleanedRoot+string(os.PathSeparator)) {
-				return fmt.Errorf("invalid media_url: escapes storage root")
-			}
-			if _, statErr := os.Stat(cleanedCandidate); statErr != nil {
-				return fmt.Errorf("source image not found: %w", statErr)
-			}
-			sourceMediaPath = cleanedCandidate
+	autoSwitch := true
+	if job.Settings.AutoSwitch != nil {
+		autoSwitch = *job.Settings.AutoSwitch
+	} else if db != nil {
+		var prefAuto bool
+		if err := db.Pool.QueryRow(ctx, `SELECT auto_switch_enabled FROM user_preferences WHERE user_id = $1`, job.UserID).Scan(&prefAuto); err == nil {
+			autoSwitch = prefAuto
 		}
-		outPath = filepath.Join(outDir, job.JobID+".mp4")
-		fp := providers.NewFreeProvider()
-		if _, _, err := fp.Generate(ctx, job.Prompt, job.Type, duration, aspect, sourceMediaPath, outPath); err != nil {
-			return err
-		}
-		providerUsed = "local-ffmpeg/" + routeModel
-	} else {
-		var gen providers.VideoProvider
-		switch routeProvider {
-		case "gemini":
-			gemKey := cfg.GeminiAPIKey
-			if pkSvc != nil {
-				gemKey = pkSvc.ResolveKey(ctx, job.UserID, "gemini")
-			} else if gemKey == "" {
-				gemKey = os.Getenv("GEMINI_API_KEY")
-			}
-			p, err := providers.NewGeminiProvider(
-				gemKey,
-				providers.WithGeminiBaseURL(cfg.GeminiBaseURL),
-				providers.WithGeminiDefaultModel(cfg.GeminiVeoModel),
-			)
-			if err != nil {
-				return err
-			}
-			gen = p
-		case "json2video":
-			j2vKey := cfg.JSON2VideoAPIKey
-			if pkSvc != nil {
-				j2vKey = pkSvc.ResolveKey(ctx, job.UserID, "json2video")
-			} else if j2vKey == "" {
-				j2vKey = os.Getenv("JSON2VIDEO_API_KEY")
-			}
-			p, err := providers.NewJSON2VideoProvider(j2vKey)
-			if err != nil {
-				return err
-			}
-			gen = p
-		case "fal_ai":
-			falKey := cfg.FalKey
-			if pkSvc != nil {
-				falKey = pkSvc.ResolveKey(ctx, job.UserID, "fal_ai")
-			} else if falKey == "" {
-				falKey = os.Getenv("FAL_KEY")
-			}
-			p, err := providers.NewFalProvider(
-				falKey,
-				providers.WithFalBaseURL(cfg.FalBaseURL),
-				providers.WithFalAudio(routeAudio),
-			)
-			if err != nil {
-				return err
-			}
-			gen = p
-		case "pollinations":
-			polKey := cfg.PollinationsAPIKey
-			if pkSvc != nil {
-				polKey = pkSvc.ResolveKey(ctx, job.UserID, "pollinations")
-			} else if polKey == "" {
-				polKey = os.Getenv("POLLINATIONS_API_KEY")
-			}
-			p, err := providers.NewPollinationsProvider(polKey)
-			if err != nil {
-				return fmt.Errorf("pollinations provider init: %w", err)
-			}
-			gen = p
-		case "huggingface":
-			hfToken := os.Getenv("HUGGINGFACE_TOKEN")
-			if pkSvc != nil {
-				hfToken = pkSvc.ResolveKey(ctx, job.UserID, "huggingface")
-			}
-			gen = providers.NewHuggingFaceProvider(hfToken)
-		default:
-			var initErr error
-			gen, initErr = providers.NewInferenceProvider(routeEndpoint)
-			if initErr != nil {
-				return initErr
-			}
-		}
-		result, err := gen.Generate(ctx, providers.InferenceRequest{
-			JobID: job.JobID, Prompt: job.Prompt, Type: job.Type, Model: routeModel, MediaURL: job.MediaURL,
-			DurationSec: duration, AspectRatio: aspect,
-		}, outDir)
-		if err != nil {
-			return err
-		}
-		outPath = result.VideoPath
-		providerUsed = result.ModelName
 	}
-	if outPath == "" {
-		return fmt.Errorf("inference service did not return a video path")
+
+	keyLookup := adapters.KeyStateLookup{}
+	if pkSvc != nil {
+		if items, err := pkSvc.List(ctx, job.UserID); err == nil {
+			for _, it := range items {
+				keyLookup[it.Provider] = struct {
+					Configured bool
+					Source     string
+					Hint       string
+				}{Configured: it.Configured, Source: it.Source, Hint: it.Hint}
+			}
+		}
 	}
+
+	outDir := filepath.Join(cfg.MediaStoragePath, "temp")
+	execOut, err := engine.Execute(ctx, orchestrator.ExecutionInput{
+		Request: adapters.GenerationRequest{
+			GenerationID:   job.JobID,
+			JobID:          job.JobID,
+			UserID:         job.UserID,
+			Operation:      mapJobOperation(job.Type),
+			Prompt:         job.Prompt,
+			NegativePrompt: job.Settings.NegativePrompt,
+			MediaURL:       job.MediaURL,
+			SourceVideoURL: job.Settings.SourceVideoURL,
+			AspectRatio:    aspect,
+			Resolution:     resolution,
+			DurationSec:    duration,
+			OutputDir:      outDir,
+		},
+		PreferredModel:    strings.TrimSpace(job.Settings.Model),
+		AutoSwitch:        autoSwitch,
+		AllowPaidOverride: job.Settings.AllowPaidOverride,
+		MaxAttempts:       3,
+		KeyLookup:      keyLookup,
+		KeyResolver: func(rctx context.Context, ruid, providerKeyID string) string {
+			if pkSvc == nil {
+				return ""
+			}
+			return pkSvc.ResolveKey(rctx, ruid, providerKeyID)
+		},
+	})
+	persistExecutionAudit(ctx, db, job, execOut)
+	if err != nil {
+		return err
+	}
+	if execOut == nil || execOut.Result == nil || execOut.Result.VideoPath == "" {
+		return fmt.Errorf("orchestrator did not return a video path")
+	}
+
 	task, err := json.Marshal(worker.PostProcessInput{
 		JobID:         job.JobID,
 		UserID:        job.UserID,
-		SourcePath:    outPath,
+		SourcePath:    execOut.Result.VideoPath,
 		ExtractPoster: true,
 		OutputPath:    cfg.MediaStoragePath + "/processed/" + job.JobID + ".mp4",
 		PosterPath:    cfg.MediaStoragePath + "/posters/" + job.JobID + ".jpg",
 		AspectRatio:   aspect,
-		ProviderUsed:  providerUsed,
+		ProviderUsed:  execOut.SelectedID,
 	})
 	if err != nil {
 		return err
@@ -302,6 +387,6 @@ func process(ctx context.Context, job *videoJob, cfg *config.Config, rdb *queue.
 	if err := rdb.PushMediaJob(ctx, string(task)); err != nil {
 		return err
 	}
-	log.Printf("[worker] job %s generated by %s, media task queued", job.JobID, routeModel)
+	log.Printf("[worker] job %s generated by %s (fallback=%v), media task queued", job.JobID, execOut.SelectedID, execOut.FallbackUsed)
 	return nil
 }

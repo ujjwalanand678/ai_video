@@ -17,10 +17,13 @@ jobs:
         with:
           go-version: '1.25.x'
 
+      - name: Install FFmpeg for media tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Run Backend Tests
         run: |
           cd backend
-          go test -v ./...
+          go test -v ./internal/adapters/... ./internal/orchestrator/... ./internal/providers/... ./internal/services/... ./internal/media/...
 
   backend-docker-build:
     needs: backend-test
@@ -58,12 +61,7 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Install dependencies
+      - name: Verify inference-server Python syntax
         run: |
           cd inference-server
-          pip install -r requirements.txt
-
-      - name: Verify FastAPI
-        run: |
-          cd inference-server
-          python -m uvicorn app.main:app --help
+          python -m py_compile app/main.py

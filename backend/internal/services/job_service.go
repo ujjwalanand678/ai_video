@@ -32,17 +32,22 @@ var validJobTypes = map[string]bool{
 
 // Job is a row from the jobs table.
 type Job struct {
-	ID           string          `json:"job_id"`
-	UserID       string          `json:"-"`
-	Type         string          `json:"type"`
-	Status       string          `json:"status"`
-	Progress     int             `json:"progress"`
-	CreditsCost  int             `json:"credits_cost"`
-	Prompt       string          `json:"prompt,omitempty"`
-	Settings     json.RawMessage `json:"settings,omitempty"`
-	ErrorMessage string          `json:"error_message,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	ID            string          `json:"job_id"`
+	GenerationID  string          `json:"generation_id,omitempty"`
+	UserID        string          `json:"-"`
+	Type          string          `json:"type"`
+	Status        string          `json:"status"`
+	Progress      int             `json:"progress"`
+	CreditsCost   int             `json:"credits_cost"`
+	Prompt        string          `json:"prompt,omitempty"`
+	Settings      json.RawMessage `json:"settings,omitempty"`
+	ErrorMessage  string          `json:"error_message,omitempty"`
+	ProviderID    string          `json:"provider_id,omitempty"`
+	ModelID       string          `json:"model_id,omitempty"`
+	RetryCount    int             `json:"retry_count,omitempty"`
+	ActualCostUSD float64         `json:"actual_cost_usd,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 // JobService persists jobs and pushes them to the Redis pipeline.
@@ -89,10 +94,13 @@ func (s *JobService) CreateJob(ctx context.Context, userID, jobType, prompt stri
 	if err != nil {
 		return nil, fmt.Errorf("insert job: %w", err)
 	}
+	j.GenerationID = j.ID
+	_, _ = s.pool.Exec(ctx, `UPDATE jobs SET generation_id = id WHERE id = $1`, j.ID)
 	return j, nil
 }
 
-// Enqueue pushes the serialized job payload to the video_jobs Redis LIST.
+// Enqueue pushes the serialized job payload to the durable video_jobs_stream
+// Redis STREAM (Phase 3: XREADGROUP/XACK) so worker restarts never drop jobs.
 func (s *JobService) Enqueue(ctx context.Context, job *Job) error {
 	if s.rdb == nil {
 		return errors.New("redis queue not configured")
@@ -121,8 +129,8 @@ func (s *JobService) Enqueue(ctx context.Context, job *Job) error {
 	if err != nil {
 		return fmt.Errorf("marshal job payload: %w", err)
 	}
-	if err := s.rdb.PushVideoJob(ctx, string(payload)); err != nil {
-		return fmt.Errorf("push to video_jobs: %w", err)
+	if _, err := s.rdb.EnqueueVideoStream(ctx, string(payload)); err != nil {
+		return fmt.Errorf("enqueue video_jobs_stream: %w", err)
 	}
 	// Mirror status into the job:<id> HASH used for quick status checks.
 	_ = s.rdb.SetJobHash(ctx, job.ID, map[string]any{
@@ -136,12 +144,15 @@ func (s *JobService) Enqueue(ctx context.Context, job *Job) error {
 func (s *JobService) GetJob(ctx context.Context, userID, jobID string) (*Job, error) {
 	j := &Job{}
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, user_id, type, status, progress, credits_cost,
+		`SELECT id, COALESCE(generation_id::text, id::text), user_id, type, status, progress, credits_cost,
 		        COALESCE(prompt,''), COALESCE(settings,'{}'::jsonb), COALESCE(error_message,''),
+		        COALESCE(provider_id,''), COALESCE(model_id,''), COALESCE(retry_count,0), COALESCE(actual_cost_usd,0),
 		        created_at, updated_at
 		 FROM jobs WHERE id = $1 AND user_id = $2`, jobID, userID).
-		Scan(&j.ID, &j.UserID, &j.Type, &j.Status, &j.Progress, &j.CreditsCost,
-			&j.Prompt, &j.Settings, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt)
+		Scan(&j.ID, &j.GenerationID, &j.UserID, &j.Type, &j.Status, &j.Progress, &j.CreditsCost,
+			&j.Prompt, &j.Settings, &j.ErrorMessage,
+			&j.ProviderID, &j.ModelID, &j.RetryCount, &j.ActualCostUSD,
+			&j.CreatedAt, &j.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrJobNotFound
 	}
@@ -229,7 +240,7 @@ func (s *JobService) MarkFailed(ctx context.Context, jobID, message string) erro
 	var cost int
 	var status string
 	err = tx.QueryRow(ctx,
-		`SELECT user_id, credits_cost, status FROM jobs WHERE id = $1`, jobID).
+		`SELECT user_id, credits_cost, status FROM jobs WHERE id = $1 FOR UPDATE`, jobID).
 		Scan(&userID, &cost, &status)
 	if err != nil {
 		return fmt.Errorf("find job for failure: %w", err)
@@ -268,47 +279,47 @@ func (s *JobService) MarkFailed(ctx context.Context, jobID, message string) erro
 	return tx.Commit(ctx)
 }
 
-// CancelJob flips a QUEUED job to CANCELLED and returns the job so the caller
-// can refund credits. Only QUEUED jobs may be cancelled.
+// CancelJob cancels a QUEUED or PROCESSING job atomically (with row lock +
+// credit refund inside the same transaction) and broadcasts a cancellation
+// signal so an active worker aborts the running context immediately.
 func (s *JobService) CancelJob(ctx context.Context, userID, jobID string) (*Job, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin cancel tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
 	j := &Job{}
-	err := s.pool.QueryRow(ctx,
-		`UPDATE jobs SET status = 'CANCELLED', updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1 AND user_id = $2 AND status = 'QUEUED'
-		 RETURNING id, user_id, type, status, progress, credits_cost,
-		           COALESCE(prompt,''), COALESCE(settings,'{}'::jsonb),
-		           created_at, updated_at`,
+	err = tx.QueryRow(ctx,
+		`SELECT id, user_id, type, status, progress, credits_cost,
+		        COALESCE(prompt,''), COALESCE(settings,'{}'::jsonb), created_at, updated_at
+		 FROM jobs WHERE id = $1 AND user_id = $2 FOR UPDATE`,
 		jobID, userID).
 		Scan(&j.ID, &j.UserID, &j.Type, &j.Status, &j.Progress, &j.CreditsCost,
 			&j.Prompt, &j.Settings, &j.CreatedAt, &j.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Distinguish "does not exist" from "exists but not cancellable".
-		exists, existsErr := s.jobExists(ctx, userID, jobID)
-		if existsErr != nil {
-			return nil, existsErr
-		}
-		if !exists {
-			return nil, ErrJobNotFound
-		}
+		return nil, ErrJobNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock job for cancel: %w", err)
+	}
+	if j.Status != "QUEUED" && j.Status != "PROCESSING" {
 		return nil, ErrJobNotCancellable
 	}
-	if err != nil {
+	if _, err := tx.Exec(ctx,
+		`UPDATE jobs SET status = 'CANCELLED', error_message = 'cancelled by user', updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1`, jobID); err != nil {
 		return nil, fmt.Errorf("cancel job: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit cancel: %w", err)
+	}
+	j.Status = "CANCELLED"
+	if s.rdb != nil {
+		_ = s.rdb.SetJobHash(ctx, jobID, map[string]any{"status": "CANCELLED"})
+		_ = s.rdb.PublishJobCancel(ctx, jobID)
+	}
 	return j, nil
-}
-
-func (s *JobService) jobExists(ctx context.Context, userID, jobID string) (bool, error) {
-	var one int
-	err := s.pool.QueryRow(ctx,
-		`SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2`, jobID, userID).Scan(&one)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check job exists: %w", err)
-	}
-	return true, nil
 }
 
 // VideoItem is the paginated gallery row (videos joined with jobs).
